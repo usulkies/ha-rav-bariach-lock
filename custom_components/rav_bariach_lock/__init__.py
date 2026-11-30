@@ -1,6 +1,7 @@
 """Rav-Bariach LockApp integration for Home Assistant."""
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
@@ -19,10 +20,13 @@ from .const import (
     CONF_PASSWORD,
     CONF_POLL_INTERVAL,
     CONF_POLLING_ENABLED,
+    CONF_UNLOCK_CODE,
+    CONF_UNLOCK_CODE_VERIFIER,
     CONF_USER_TOKEN,
     DOMAIN,
     POLL_INTERVAL_DEFAULT,
 )
+from .unlock_code import make_verifier
 
 _LOGGER = logging.getLogger(__name__)
 PLATFORMS = [
@@ -60,6 +64,9 @@ class RavBariachCoordinator(DataUpdateCoordinator):
         self.entry = entry
         self._last_action: dict | None = None
         self._lock_change_listeners: list[Callable] = []
+        # One read at a time, so a slow reply taken earlier can never be
+        # installed after a newer one.
+        self._read_lock = asyncio.Lock()
 
     def async_add_lock_change_listener(self, listener: Callable) -> Callable:
         """Register listener(locked: bool, event_type: str, source: str); returns an unsubscribe."""
@@ -106,14 +113,15 @@ class RavBariachCoordinator(DataUpdateCoordinator):
 
     async def _async_update_data(self) -> dict:
         session = async_get_clientsession(self.hass)
-        try:
-            result = await self.api.get_status(session)
-        except RavBariachAuthError as err:
-            raise ConfigEntryAuthFailed("The cloud rejected the stored sign-in") from err
-        except RavBariachError as err:
-            raise UpdateFailed(str(err)) from err
-        self._announce_transition(result, "poll")
-        return result
+        async with self._read_lock:
+            try:
+                result = await self.api.get_status(session)
+            except RavBariachAuthError as err:
+                raise ConfigEntryAuthFailed("The cloud rejected the stored sign-in") from err
+            except RavBariachError as err:
+                raise UpdateFailed(str(err)) from err
+            self._announce_transition(result, "poll")
+            return result
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -122,6 +130,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         hass.config_entries.async_update_entry(
             entry, data={k: v for k, v in entry.data.items() if k != CONF_PASSWORD}
         )
+
+    if CONF_UNLOCK_CODE in entry.options:
+        # An earlier revision kept the unlock code itself; keep only its hash.
+        options = {k: v for k, v in entry.options.items() if k != CONF_UNLOCK_CODE}
+        if entry.options[CONF_UNLOCK_CODE] and not options.get(CONF_UNLOCK_CODE_VERIFIER):
+            options[CONF_UNLOCK_CODE_VERIFIER] = await hass.async_add_executor_job(
+                make_verifier, str(entry.options[CONF_UNLOCK_CODE])
+            )
+        hass.config_entries.async_update_entry(entry, options=options)
 
     if not entry.data.get(CONF_USER_TOKEN):
         raise ConfigEntryAuthFailed("No sign-in stored")

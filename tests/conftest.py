@@ -54,6 +54,8 @@ class FakeCloud:
         self.hold_first_refresh: asyncio.Event | None = None
         self.status_delay = 0.0
         self.command_delay = 0.0
+        self.status_in_flight = 0
+        self.max_status_in_flight = 0
         self.refresh_body_status = "success"
         self.refresh_jwt_lifetime = 2400
         self.default_status = {"status": 1, "batteryLevel": 80, "isAvailable": 1}
@@ -96,17 +98,24 @@ class FakeCloud:
 
     async def status(self, request: web.Request) -> web.Response:
         self._count("status")
-        if self.status_delay:
-            await asyncio.sleep(self.status_delay)
-        scripted = self.status_responses.pop(0) if self.status_responses else (
-            200,
-            {"status": "success", "message": "", "data": dict(self.default_status)},
-        )
-        code, body, *rest = scripted
-        extra = rest[0] if rest else {}
-        if extra.get("delay"):
-            await asyncio.sleep(extra["delay"])
-        return web.json_response(body if body is not None else {}, status=code, headers=extra.get("headers"))
+        self.status_in_flight += 1
+        self.max_status_in_flight = max(self.max_status_in_flight, self.status_in_flight)
+        try:
+            if self.status_delay:
+                await asyncio.sleep(self.status_delay)
+            scripted = self.status_responses.pop(0) if self.status_responses else (
+                200,
+                {"status": "success", "message": "", "data": dict(self.default_status)},
+            )
+            code, body, *rest = scripted
+            extra = rest[0] if rest else {}
+            if extra.get("delay"):
+                await asyncio.sleep(extra["delay"])
+            return web.json_response(
+                body if body is not None else {}, status=code, headers=extra.get("headers")
+            )
+        finally:
+            self.status_in_flight -= 1
 
     async def command(self, request: web.Request) -> web.Response:
         self._count("command")

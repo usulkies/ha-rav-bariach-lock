@@ -67,8 +67,9 @@ class RavBariachLock(CoordinatorEntity[RavBariachCoordinator], LockEntity):
 
     @property
     def code_format(self) -> str | None:
-        # Home Assistant shows its code prompt only while this is set, so it is
-        # offered for unlocking and never gets in the way of locking.
+        # Home Assistant shows its code prompt, and demands a code on every lock
+        # service, only while this is set. Limiting it to a locked door keeps
+        # locking an open door free of the prompt.
         if self._code_verifier and self.is_locked:
             return UNLOCK_CODE_PATTERN
         return None
@@ -88,20 +89,27 @@ class RavBariachLock(CoordinatorEntity[RavBariachCoordinator], LockEntity):
         )
 
     async def async_lock(self, **kwargs) -> None:
-        await self._send(locking=True)
+        await self._send(self._claim_turn(), locking=True)
 
     async def async_unlock(self, **kwargs) -> None:
+        # The turn is claimed before the code check, which takes time: an unlock
+        # that a later command overtook meanwhile is dropped, not sent last.
+        generation = self._claim_turn()
         verifier = self._code_verifier
         code_correct = bool(verifier) and await self.hass.async_add_executor_job(
             code_matches, kwargs.get("code"), verifier
         )
         if not unlock_permitted(code_configured=bool(verifier), code_correct=code_correct):
             raise HomeAssistantError("Unlock refused by this integration's unlock policy")
-        await self._send(locking=False)
+        if generation != self._generation:
+            raise HomeAssistantError("Unlock dropped: a newer command was issued meanwhile")
+        await self._send(generation, locking=False)
 
-    async def _send(self, *, locking: bool) -> None:
+    def _claim_turn(self) -> int:
         self._generation += 1
-        generation = self._generation
+        return self._generation
+
+    async def _send(self, generation: int, *, locking: bool) -> None:
         if self._confirm_task is not None:
             self._confirm_task.cancel()
             self._confirm_task = None
@@ -116,15 +124,12 @@ class RavBariachLock(CoordinatorEntity[RavBariachCoordinator], LockEntity):
                 await api.lock(session)
             else:
                 await api.unlock(session)
-        except RavBariachAuthError as err:
-            # Rejected before reaching the door; nothing to read back.
-            self._clear_pending(generation)
-            self._entry.async_start_reauth(self.hass)
-            raise HomeAssistantError(
-                "The cloud rejected the stored sign-in. Re-authenticate the integration."
-            ) from err
         except RavBariachError as err:
+            # Whatever went wrong, the door is read back: an earlier command may
+            # have moved it, and a rejected sign-in surfaces through that read.
             self._start_confirmation(generation, locking)
+            if isinstance(err, RavBariachAuthError):
+                raise HomeAssistantError("The cloud rejected the door command") from err
             raise HomeAssistantError(f"Door command failed ({err})") from err
         except asyncio.CancelledError:
             # The request may already have reached the door.

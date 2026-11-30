@@ -261,3 +261,69 @@ async def test_unlock_code_can_be_cleared(hass, wired):
     await _save_options(hass, entry, clear_unlock_code=True)
 
     assert not entry.options.get("unlock_code_verifier")
+
+
+async def test_plaintext_unlock_code_from_an_earlier_revision_is_converted(hass, wired):
+    from custom_components.rav_bariach_lock.unlock_code import code_matches
+
+    entry = await _setup(hass, options={"unlock_code": "481209"})
+
+    assert "unlock_code" not in entry.options
+    assert "481209" not in repr(dict(entry.options))
+    assert code_matches("481209", entry.options["unlock_code_verifier"]) is True
+
+
+async def test_rejected_command_still_reads_the_door_back(hass, wired):
+    await _setup(hass)
+    entity_id = _lock_entity_id(hass)
+    wired.command_responses = [(403, None)]
+    reads_before = wired.hits["status"]
+
+    with pytest.raises(HomeAssistantError):
+        await hass.services.async_call("lock", "lock", {"entity_id": entity_id}, blocking=True)
+    await _settle(hass)
+
+    assert wired.hits["status"] > reads_before
+    assert hass.states.get(entity_id).state == "locked"
+
+
+async def test_reads_of_the_door_never_overlap(hass, wired):
+    entry = await _setup(hass)
+    coordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
+    wired.status_delay = 0.1
+    wired.max_status_in_flight = 0
+
+    await asyncio.gather(coordinator._async_update_data(), coordinator._async_update_data())
+
+    assert wired.max_status_in_flight == 1
+
+
+async def test_unlock_overtaken_by_a_later_lock_is_dropped(hass, wired, monkeypatch):
+    import time
+
+    from custom_components.rav_bariach_lock import lock as lock_module
+    from custom_components.rav_bariach_lock.unlock_code import make_verifier
+
+    def slow_match(code, verifier):
+        time.sleep(0.2)
+        return True
+
+    monkeypatch.setattr(lock_module, "code_matches", slow_match)
+    monkeypatch.setattr(lock_module, "unlock_permitted", lambda code_configured, code_correct: code_correct)
+    await _setup(hass, options={"unlock_code_verifier": make_verifier("1234")})
+    entity_id = _lock_entity_id(hass)
+
+    unlock = hass.async_create_task(
+        hass.services.async_call(
+            "lock", "unlock", {"entity_id": entity_id, "code": "1234"}, blocking=True
+        )
+    )
+    await asyncio.sleep(0.05)
+    await hass.services.async_call(
+        "lock", "lock", {"entity_id": entity_id, "code": "1234"}, blocking=True
+    )
+    with pytest.raises(HomeAssistantError):
+        await unlock
+    await _settle(hass)
+
+    assert wired.commands == ["CLOSE"]

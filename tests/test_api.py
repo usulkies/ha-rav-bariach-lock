@@ -191,3 +191,12 @@ async def test_command_stuck_behind_another_gives_up_instead_of_running_late(api
     await running
 
     assert cloud.commands == ["CLOSE"]
+
+
+def test_retry_after_given_as_a_date_is_honoured(api_module):
+    from datetime import datetime, timedelta, timezone
+    from email.utils import format_datetime
+
+    when = format_datetime(datetime.now(timezone.utc) + timedelta(seconds=300), usegmt=True)
+
+    assert 280 <= api_module._retry_after({"Retry-After": when}) <= 300

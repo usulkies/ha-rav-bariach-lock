@@ -9,6 +9,7 @@ import base64
 import json
 import logging
 import time
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 from aiohttp import ClientError, ClientSession, ClientTimeout
@@ -79,9 +80,17 @@ def _jwt_is_fresh(token: str) -> bool:
 
 
 def _retry_after(headers: Any) -> float:
+    """Seconds to stay away after HTTP 429; the header may be a number or an HTTP date."""
+    raw = str(headers.get("Retry-After", "")).strip()
+    seconds: float | None = None
     try:
-        seconds = float(headers.get("Retry-After", ""))
-    except (TypeError, ValueError):
+        seconds = float(raw)
+    except ValueError:
+        try:
+            seconds = parsedate_to_datetime(raw).timestamp() - time.time()
+        except (TypeError, ValueError):
+            seconds = None
+    if seconds is None:
         seconds = RATE_LIMIT_COOLDOWN_DEFAULT_SECONDS
     return min(max(seconds, 1.0), RATE_LIMIT_COOLDOWN_MAX_SECONDS)
 
