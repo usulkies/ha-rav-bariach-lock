@@ -186,7 +186,10 @@ class RavBariachAPI:
                 if resp.status in (401, 403):
                     raise RavBariachAuthError(f"{operation}: rejected by the cloud")
                 if resp.status == 429:
-                    self._rate_limited_until = time.monotonic() + _retry_after(resp.headers)
+                    # Never shortened: an overlapping reply may ask for less time.
+                    self._rate_limited_until = max(
+                        self._rate_limited_until, time.monotonic() + _retry_after(resp.headers)
+                    )
                     raise RavBariachConnectionError(f"{operation}: rate limited by the cloud")
                 if resp.status != 200:
                     raise RavBariachConnectionError(f"{operation}: HTTP {resp.status}")

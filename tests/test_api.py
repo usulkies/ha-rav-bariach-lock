@@ -204,3 +204,17 @@ def test_retry_after_given_as_a_date_is_honoured(api_module):
 
 def test_non_finite_retry_after_falls_back_to_the_default_cooldown(api_module):
     assert api_module._retry_after({"Retry-After": "NaN"}) == 60
+
+
+async def test_a_shorter_rate_limit_does_not_cut_an_active_longer_one(api_module, cloud, session):
+    import time
+
+    cloud.status_responses = [
+        (429, None, {"headers": {"Retry-After": "120"}}),
+        (429, None, {"headers": {"Retry-After": "5"}, "delay": 0.1}),
+    ]
+    api = _client(api_module, cloud)
+
+    await asyncio.gather(api.get_status(session), api.get_status(session), return_exceptions=True)
+
+    assert api._rate_limited_until - time.monotonic() > 100
