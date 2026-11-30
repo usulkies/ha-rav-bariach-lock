@@ -33,6 +33,7 @@ from .const import (
     CONF_POLLING_ENABLED,
     CONF_UNLOCK_CODE,
     CONF_UNLOCK_CODE_VERIFIER,
+    CONF_UNLOCK_USERS,
     CONF_USER_TOKEN,
     DOMAIN,
     POLL_INTERVAL_DEFAULT,
@@ -182,11 +183,20 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
     ) -> config_entries.ConfigFlowResult:
         errors: dict[str, str] = {}
         current = self.config_entry.options
+        # Only people can be put on the unlock list: no system accounts.
+        people = {
+            user.id: user.name or user.id
+            for user in await self.hass.auth.async_get_users()
+            if user.is_active and not user.system_generated
+        }
 
         if user_input is not None:
             code = (user_input.get(CONF_UNLOCK_CODE) or "").strip()
+            chosen = list(user_input.get(CONF_UNLOCK_USERS) or [])
             if code and not re.fullmatch(UNLOCK_CODE_PATTERN, code):
                 errors[CONF_UNLOCK_CODE] = "invalid_unlock_code"
+            elif any(user_id not in people for user_id in chosen):
+                errors[CONF_UNLOCK_USERS] = "unknown_user"
             else:
                 # The code is kept only as a salted hash, and a blank field
                 # leaves the saved one in place, so it is never sent back out.
@@ -200,6 +210,7 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
                     data={
                         CONF_POLLING_ENABLED: user_input[CONF_POLLING_ENABLED],
                         CONF_POLL_INTERVAL: user_input[CONF_POLL_INTERVAL],
+                        CONF_UNLOCK_USERS: chosen,
                         CONF_UNLOCK_CODE_VERIFIER: verifier,
                     },
                 )
@@ -221,6 +232,18 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
                             step=POLL_INTERVAL_STEP,
                             unit_of_measurement="min",
                             mode=NumberSelectorMode.SLIDER,
+                        )
+                    ),
+                    vol.Optional(
+                        CONF_UNLOCK_USERS,
+                        default=[u for u in current.get(CONF_UNLOCK_USERS, []) if u in people],
+                    ): SelectSelector(
+                        SelectSelectorConfig(
+                            options=[
+                                SelectOptionDict(value=user_id, label=name)
+                                for user_id, name in people.items()
+                            ],
+                            multiple=True,
                         )
                     ),
                     vol.Optional(CONF_UNLOCK_CODE): _PASSWORD_FIELD,

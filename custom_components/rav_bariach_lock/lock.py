@@ -16,7 +16,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from . import RavBariachCoordinator
 from .api import RavBariachAuthError, RavBariachError
 from .confirm import wait_for_lock_state
-from .const import CONF_LOCK_ID, CONF_UNLOCK_CODE_VERIFIER, DOMAIN
+from .const import CONF_LOCK_ID, CONF_UNLOCK_CODE_VERIFIER, CONF_UNLOCK_USERS, DOMAIN
 from .unlock_code import code_matches
 from .unlock_policy import unlock_permitted
 
@@ -91,14 +91,29 @@ class RavBariachLock(CoordinatorEntity[RavBariachCoordinator], LockEntity):
         await self._send(self._arrive(), locking=True)
 
     async def async_unlock(self, **kwargs) -> None:
+        # Read before anything is awaited: Home Assistant sets the caller's
+        # context on the entity just before this runs, and a later call would
+        # overwrite it.
+        caller = self._context.user_id if self._context else None
+        caller_allowed = caller is not None and caller in self._entry.options.get(
+            CONF_UNLOCK_USERS, ()
+        )
         # Numbered before the code check, which takes time: an unlock that a
         # later request overtook meanwhile is dropped, not sent last.
         turn = self._arrive()
         verifier = self._code_verifier
-        code_correct = bool(verifier) and await self.hass.async_add_executor_job(
-            code_matches, kwargs.get("code"), verifier
+        # The code is only looked at for a caller already on the list, so nobody
+        # else can use this call to test guesses.
+        code_correct = (
+            caller_allowed
+            and bool(verifier)
+            and await self.hass.async_add_executor_job(code_matches, kwargs.get("code"), verifier)
         )
-        if not unlock_permitted(code_configured=bool(verifier), code_correct=code_correct):
+        if not unlock_permitted(
+            caller_allowed=caller_allowed,
+            code_configured=bool(verifier),
+            code_correct=code_correct,
+        ):
             raise HomeAssistantError("Unlock refused by this integration's unlock policy")
         if turn != self._arrivals:
             raise HomeAssistantError("Unlock dropped: a newer command was issued meanwhile")

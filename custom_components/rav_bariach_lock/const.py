@@ -29,6 +29,7 @@ CONF_POLL_INTERVAL = "poll_interval"      # minutes
 CONF_UNLOCK_CODE = "unlock_code"                    # form field only; never stored
 CONF_UNLOCK_CODE_VERIFIER = "unlock_code_verifier"  # salted hash kept in options
 CONF_CLEAR_UNLOCK_CODE = "clear_unlock_code"
+CONF_UNLOCK_USERS = "unlock_users"                  # Home Assistant user ids allowed to unlock
 UNLOCK_CODE_PATTERN = r"^\d{4,8}$"
 
 # Polling defaults

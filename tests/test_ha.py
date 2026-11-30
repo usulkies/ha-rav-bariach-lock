@@ -9,6 +9,7 @@ import pytest
 pytest.importorskip("pytest_homeassistant_custom_component")
 
 from homeassistant.config_entries import SOURCE_REAUTH, SOURCE_USER, ConfigEntryState
+from homeassistant.core import Context
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
@@ -57,6 +58,22 @@ def _lock_entity_id(hass) -> str:
     entity_id = er.async_get(hass).async_get_entity_id("lock", DOMAIN, "rav_bariach_7_lock")
     assert entity_id is not None
     return entity_id
+
+
+async def _owner(hass, name: str = "Owner"):
+    from homeassistant.auth.const import GROUP_ID_ADMIN
+
+    return await hass.auth.async_create_user(name, group_ids=[GROUP_ID_ADMIN])
+
+
+async def _unlock(hass, entity_id, user=None, **data):
+    await hass.services.async_call(
+        "lock",
+        "unlock",
+        {"entity_id": entity_id, **data},
+        blocking=True,
+        context=Context(user_id=user.id if user else None),
+    )
 
 
 async def _settle(hass) -> None:
@@ -309,13 +326,19 @@ async def test_unlock_overtaken_by_a_later_lock_is_dropped(hass, wired, monkeypa
         return True
 
     monkeypatch.setattr(lock_module, "code_matches", slow_match)
-    monkeypatch.setattr(lock_module, "unlock_permitted", lambda code_configured, code_correct: code_correct)
-    await _setup(hass, options={"unlock_code_verifier": make_verifier("1234")})
+    owner = await _owner(hass)
+    await _setup(
+        hass, options={"unlock_users": [owner.id], "unlock_code_verifier": make_verifier("1234")}
+    )
     entity_id = _lock_entity_id(hass)
 
     unlock = hass.async_create_task(
         hass.services.async_call(
-            "lock", "unlock", {"entity_id": entity_id, "code": "1234"}, blocking=True
+            "lock",
+            "unlock",
+            {"entity_id": entity_id, "code": "1234"},
+            blocking=True,
+            context=Context(user_id=owner.id),
         )
     )
     await asyncio.sleep(0.05)
@@ -358,3 +381,79 @@ async def test_lock_is_sent_without_a_code_even_when_an_unlock_code_is_set(hass,
     await _settle(hass)
 
     assert wired.commands == ["CLOSE"]
+
+
+async def test_an_allowed_user_can_unlock(hass, wired):
+    owner = await _owner(hass)
+    await _setup(hass, options={"unlock_users": [owner.id]})
+
+    await _unlock(hass, _lock_entity_id(hass), owner)
+    await _settle(hass)
+
+    assert wired.commands == ["OPEN"]
+
+
+async def test_a_user_who_is_not_on_the_list_cannot_unlock(hass, wired):
+    owner = await _owner(hass)
+    guest = await _owner(hass, "Guest")
+    await _setup(hass, options={"unlock_users": [owner.id]})
+
+    with pytest.raises(HomeAssistantError):
+        await _unlock(hass, _lock_entity_id(hass), guest)
+
+    assert wired.commands == []
+
+
+async def test_a_call_without_a_user_such_as_an_automation_cannot_unlock(hass, wired):
+    owner = await _owner(hass)
+    await _setup(hass, options={"unlock_users": [owner.id]})
+
+    with pytest.raises(HomeAssistantError):
+        await _unlock(hass, _lock_entity_id(hass), None)
+
+    assert wired.commands == []
+
+
+async def test_an_allowed_user_still_needs_the_code_when_one_is_set(hass, wired):
+    from custom_components.rav_bariach_lock.unlock_code import make_verifier
+
+    owner = await _owner(hass)
+    await _setup(
+        hass, options={"unlock_users": [owner.id], "unlock_code_verifier": make_verifier("4812")}
+    )
+    entity_id = _lock_entity_id(hass)
+
+    with pytest.raises(HomeAssistantError):
+        await _unlock(hass, entity_id, owner)
+    with pytest.raises(HomeAssistantError):
+        await _unlock(hass, entity_id, owner, code="0000")
+    assert wired.commands == []
+
+    await _unlock(hass, entity_id, owner, code="4812")
+    await _settle(hass)
+    assert wired.commands == ["OPEN"]
+
+
+async def test_options_offer_real_users_and_save_who_may_unlock(hass, wired):
+    owner = await _owner(hass)
+    await hass.auth.async_create_system_user("Background service")
+    entry = await _setup(hass)
+
+    form, _ = await _save_options(hass, entry, unlock_users=[owner.id])
+
+    selector = next(
+        value for key, value in form["data_schema"].schema.items() if str(key) == "unlock_users"
+    )
+    offered = [option["label"] for option in selector.config["options"]]
+    assert "Owner" in offered
+    assert "Background service" not in offered
+    assert entry.options["unlock_users"] == [owner.id]
+
+
+async def test_options_reject_a_user_id_that_does_not_exist(hass, wired):
+    entry = await _setup(hass)
+
+    with pytest.raises(Exception):
+        await _save_options(hass, entry, unlock_users=["not-a-real-user-id"])
+
+    assert not entry.options.get("unlock_users")
