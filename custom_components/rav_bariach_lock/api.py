@@ -8,6 +8,7 @@ import asyncio
 import base64
 import json
 import logging
+import math
 import time
 from email.utils import parsedate_to_datetime
 from typing import Any
@@ -90,7 +91,7 @@ def _retry_after(headers: Any) -> float:
             seconds = parsedate_to_datetime(raw).timestamp() - time.time()
         except (TypeError, ValueError):
             seconds = None
-    if seconds is None:
+    if seconds is None or not math.isfinite(seconds):
         seconds = RATE_LIMIT_COOLDOWN_DEFAULT_SECONDS
     return min(max(seconds, 1.0), RATE_LIMIT_COOLDOWN_MAX_SECONDS)
 

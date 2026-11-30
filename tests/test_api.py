@@ -200,3 +200,7 @@ def test_retry_after_given_as_a_date_is_honoured(api_module):
     when = format_datetime(datetime.now(timezone.utc) + timedelta(seconds=300), usegmt=True)
 
     assert 280 <= api_module._retry_after({"Retry-After": when}) <= 300
+
+
+def test_non_finite_retry_after_falls_back_to_the_default_cooldown(api_module):
+    assert api_module._retry_after({"Retry-After": "NaN"}) == 60

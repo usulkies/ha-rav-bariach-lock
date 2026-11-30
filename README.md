@@ -61,9 +61,10 @@ passes through `unlock_permitted()` in
 every unlock; locking is never restricted.
 
 An optional unlock code (4–8 digits) can be saved in the integration's options.
-When one is set, Home Assistant asks for it while the door is locked. The
-policy is told whether a code is configured and whether the one supplied was
-correct. The code is kept as a salted hash and is never shown again; leave the
+Supply it as `code:` in the `lock.unlock` service call; the lock card does not
+prompt for it, because Home Assistant would then demand a code for locking too,
+and locking must always work. The policy is told whether a code is configured
+and whether the one supplied was correct. The code is kept as a salted hash and is never shown again; leave the
 field blank to keep it, or tick "Remove the saved unlock code".
 
 ## Security notes

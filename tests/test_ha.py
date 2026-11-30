@@ -319,11 +319,42 @@ async def test_unlock_overtaken_by_a_later_lock_is_dropped(hass, wired, monkeypa
         )
     )
     await asyncio.sleep(0.05)
-    await hass.services.async_call(
-        "lock", "lock", {"entity_id": entity_id, "code": "1234"}, blocking=True
-    )
+    await hass.services.async_call("lock", "lock", {"entity_id": entity_id}, blocking=True)
     with pytest.raises(HomeAssistantError):
         await unlock
+    await _settle(hass)
+
+    assert wired.commands == ["CLOSE"]
+
+
+async def test_refused_unlock_does_not_strand_a_lock_in_progress(hass, wired):
+    await _setup(hass)
+    entity_id = _lock_entity_id(hass)
+    wired.command_delay = 0.1
+    reads_before = wired.hits["status"]
+
+    lock_call = hass.async_create_task(
+        hass.services.async_call("lock", "lock", {"entity_id": entity_id}, blocking=True)
+    )
+    await asyncio.sleep(0.03)
+    with pytest.raises(HomeAssistantError):
+        await hass.services.async_call("lock", "unlock", {"entity_id": entity_id}, blocking=True)
+    await lock_call
+    await _settle(hass)
+
+    assert wired.commands == ["CLOSE"]
+    assert wired.hits["status"] > reads_before
+    assert hass.states.get(entity_id).state == "locked"
+
+
+async def test_lock_is_sent_without_a_code_even_when_an_unlock_code_is_set(hass, wired):
+    from custom_components.rav_bariach_lock.unlock_code import make_verifier
+
+    await _setup(hass, options={"unlock_code_verifier": make_verifier("1234")})
+    entity_id = _lock_entity_id(hass)
+    assert hass.states.get(entity_id).state == "locked"
+
+    await hass.services.async_call("lock", "lock", {"entity_id": entity_id}, blocking=True)
     await _settle(hass)
 
     assert wired.commands == ["CLOSE"]

@@ -16,7 +16,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from . import RavBariachCoordinator
 from .api import RavBariachAuthError, RavBariachError
 from .confirm import wait_for_lock_state
-from .const import CONF_LOCK_ID, CONF_UNLOCK_CODE_VERIFIER, DOMAIN, UNLOCK_CODE_PATTERN
+from .const import CONF_LOCK_ID, CONF_UNLOCK_CODE_VERIFIER, DOMAIN
 from .unlock_code import code_matches
 from .unlock_policy import unlock_permitted
 
@@ -56,23 +56,22 @@ class RavBariachLock(CoordinatorEntity[RavBariachCoordinator], LockEntity):
         )
         self._attr_is_locking = False
         self._attr_is_unlocking = False
-        # Counts commands. Only the newest one may change the pending
-        # indication or own the confirmation task.
-        self._generation = 0
+        # Two counters, on purpose. `_arrivals` numbers every request as it comes
+        # in, so an unlock can tell it was overtaken while its code was checked.
+        # `_owner` is the request that last went out to the cloud: only it may
+        # change the pending indication or run the confirmation. A refused
+        # unlock therefore never disturbs a lock that is still being confirmed.
+        self._arrivals = 0
+        self._owner = 0
         self._confirm_task: asyncio.Task | None = None
 
     @property
     def _code_verifier(self) -> str | None:
         return self._entry.options.get(CONF_UNLOCK_CODE_VERIFIER) or None
 
-    @property
-    def code_format(self) -> str | None:
-        # Home Assistant shows its code prompt, and demands a code on every lock
-        # service, only while this is set. Limiting it to a locked door keeps
-        # locking an open door free of the prompt.
-        if self._code_verifier and self.is_locked:
-            return UNLOCK_CODE_PATTERN
-        return None
+    # No `code_format`: Home Assistant would then demand a code on lock calls
+    # too, and a lock command must always be sendable. The code is checked in
+    # `async_unlock` only, so it is supplied as `code:` in the unlock service call.
 
     @property
     def is_locked(self) -> bool | None:
@@ -89,27 +88,28 @@ class RavBariachLock(CoordinatorEntity[RavBariachCoordinator], LockEntity):
         )
 
     async def async_lock(self, **kwargs) -> None:
-        await self._send(self._claim_turn(), locking=True)
+        await self._send(self._arrive(), locking=True)
 
     async def async_unlock(self, **kwargs) -> None:
-        # The turn is claimed before the code check, which takes time: an unlock
-        # that a later command overtook meanwhile is dropped, not sent last.
-        generation = self._claim_turn()
+        # Numbered before the code check, which takes time: an unlock that a
+        # later request overtook meanwhile is dropped, not sent last.
+        turn = self._arrive()
         verifier = self._code_verifier
         code_correct = bool(verifier) and await self.hass.async_add_executor_job(
             code_matches, kwargs.get("code"), verifier
         )
         if not unlock_permitted(code_configured=bool(verifier), code_correct=code_correct):
             raise HomeAssistantError("Unlock refused by this integration's unlock policy")
-        if generation != self._generation:
+        if turn != self._arrivals:
             raise HomeAssistantError("Unlock dropped: a newer command was issued meanwhile")
-        await self._send(generation, locking=False)
+        await self._send(turn, locking=False)
 
-    def _claim_turn(self) -> int:
-        self._generation += 1
-        return self._generation
+    def _arrive(self) -> int:
+        self._arrivals += 1
+        return self._arrivals
 
-    async def _send(self, generation: int, *, locking: bool) -> None:
+    async def _send(self, turn: int, *, locking: bool) -> None:
+        self._owner = turn
         if self._confirm_task is not None:
             self._confirm_task.cancel()
             self._confirm_task = None
@@ -127,24 +127,24 @@ class RavBariachLock(CoordinatorEntity[RavBariachCoordinator], LockEntity):
         except RavBariachError as err:
             # Whatever went wrong, the door is read back: an earlier command may
             # have moved it, and a rejected sign-in surfaces through that read.
-            self._start_confirmation(generation, locking)
+            self._start_confirmation(turn, locking)
             if isinstance(err, RavBariachAuthError):
                 raise HomeAssistantError("The cloud rejected the door command") from err
             raise HomeAssistantError(f"Door command failed ({err})") from err
         except asyncio.CancelledError:
             # The request may already have reached the door.
-            self._start_confirmation(generation, locking)
+            self._start_confirmation(turn, locking)
             raise
-        self._start_confirmation(generation, locking)
+        self._start_confirmation(turn, locking)
 
-    def _start_confirmation(self, generation: int, locking: bool) -> None:
-        if generation != self._generation:
+    def _start_confirmation(self, turn: int, locking: bool) -> None:
+        if turn != self._owner:
             return
         self._confirm_task = self._entry.async_create_background_task(
-            self.hass, self._confirm(generation, locking), f"{DOMAIN}_confirm_{self._lock_id}"
+            self.hass, self._confirm(turn, locking), f"{DOMAIN}_confirm_{self._lock_id}"
         )
 
-    async def _confirm(self, generation: int, locking: bool) -> None:
+    async def _confirm(self, turn: int, locking: bool) -> None:
         async def read() -> dict | None:
             # Through the coordinator, so polls and confirmations share one
             # ordered path and a rejected sign-in starts re-authentication.
@@ -152,21 +152,21 @@ class RavBariachLock(CoordinatorEntity[RavBariachCoordinator], LockEntity):
             return self.coordinator.data if self.coordinator.last_update_success else None
 
         await wait_for_lock_state(
-            read, locking, is_current=lambda: generation == self._generation
+            read, locking, is_current=lambda: turn == self._owner
         )
-        if generation == self._generation:
+        if turn == self._owner:
             self._confirm_task = None
-        self._clear_pending(generation)
+        self._clear_pending(turn)
 
-    def _clear_pending(self, generation: int) -> None:
-        if generation != self._generation:
+    def _clear_pending(self, turn: int) -> None:
+        if turn != self._owner:
             return
         self._attr_is_locking = False
         self._attr_is_unlocking = False
         self.async_write_ha_state()
 
     async def async_will_remove_from_hass(self) -> None:
-        self._generation += 1
+        self._owner = self._arrive()
         if self._confirm_task is not None:
             self._confirm_task.cancel()
             self._confirm_task = None
