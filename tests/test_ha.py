@@ -775,3 +775,34 @@ async def test_unlock_still_signing_in_is_dropped_when_a_lock_is_requested_meanw
     await _settle(hass)
 
     assert wired.commands == []
+
+
+async def test_lock_requested_during_the_final_account_lookup_still_cancels_the_unlock(
+    hass, wired, monkeypatch
+):
+    owner = await _owner(hass)
+    entry = await _setup(hass, options={"unlock_users": [owner.id]})
+    entity_id = _lock_entity_id(hass)
+    api = hass.data[DOMAIN][entry.entry_id]["coordinator"].api
+    api._command_admission_timeout = 0.05
+    real_lookup = hass.auth.async_get_user
+    lookups = 0
+
+    async def slow_second_lookup(user_id):
+        nonlocal lookups
+        lookups += 1
+        if lookups == 2:
+            await asyncio.sleep(0.3)
+        return await real_lookup(user_id)
+
+    monkeypatch.setattr(hass.auth, "async_get_user", slow_second_lookup)
+
+    unlock_call = hass.async_create_task(_unlock(hass, entity_id, owner))
+    await asyncio.sleep(0.1)
+    with pytest.raises(HomeAssistantError):
+        await hass.services.async_call("lock", "lock", {"entity_id": entity_id}, blocking=True)
+    with pytest.raises(HomeAssistantError):
+        await unlock_call
+    await _settle(hass)
+
+    assert wired.commands == []

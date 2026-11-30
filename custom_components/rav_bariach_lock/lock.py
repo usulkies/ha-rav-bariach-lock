@@ -119,13 +119,19 @@ class RavBariachLock(CoordinatorEntity[RavBariachCoordinator], LockEntity):
         return offer[0] if offer is not None else None
 
     async def _user_may_unlock(self, user_id: str | None) -> bool:
-        if user_id is None or self._removed:
+        if user_id is None:
             return False
-        if user_id not in self._entry.options.get(CONF_UNLOCK_USERS, ()):
-            return False
-        # The list holds ids; the account may have been disabled or deleted since.
+        # The list holds ids; the account may have been disabled or deleted
+        # since. Looked up first, so everything after it is decided in one
+        # step with nothing awaited in between.
         user = await self.hass.auth.async_get_user(user_id)
-        return user is not None and user.is_active and not user.system_generated
+        return (
+            not self._removed
+            and user_id in self._entry.options.get(CONF_UNLOCK_USERS, ())
+            and user is not None
+            and user.is_active
+            and not user.system_generated
+        )
 
     def _code_guard(self, caller: str) -> dict:
         # Per caller, so one account's wrong guesses cannot lock out another's.
@@ -185,11 +191,8 @@ class RavBariachLock(CoordinatorEntity[RavBariachCoordinator], LockEntity):
             # even one that then failed, means this unlock is no longer the
             # owner's latest wish; and the account, the list and the code
             # requirement may all have changed while it waited.
-            return (
-                turn == self._arrivals
-                and self._code_verifier == verifier
-                and await self._user_may_unlock(caller)
-            )
+            user_allowed = await self._user_may_unlock(caller)
+            return user_allowed and turn == self._arrivals and self._code_verifier == verifier
 
         await self._send(turn, locking=False, guard=still_allowed)
 
