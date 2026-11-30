@@ -13,9 +13,9 @@
         "data_description": {
           "polling_enabled": "When disabled, the lock state is only updated after a lock/unlock command.",
           "poll_interval": "How often to check the lock state (5–60 minutes).",
-          "unlock_code": "Optional 4–8 digits that an allowed user must also give, as `code` in the unlock action. Leave blank to keep the code already saved; it is never shown again.",
+          "unlock_code": "Optional 4–8 digits that an allowed user must also give, as `code` in the unlock action. Leave blank to keep the saved code; this dialog never shows it again.",
           "clear_unlock_code": "Without a code, being on the list above is enough to unlock.",
-          "unlock_users": "Home Assistant users allowed to unlock the door. Nobody can until someone is chosen here. Automations have no user behind them, so they can never unlock; locking is never restricted."
+          "unlock_users": "Home Assistant users allowed to unlock the door. Nobody can until someone is chosen here. An automation running on its own has no user behind it and is refused. Locking is never restricted."
         }
       }
     },

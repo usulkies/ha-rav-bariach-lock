@@ -36,13 +36,13 @@ and why this integration can too.
 |---|---|---|---|
 | Older LockApp locks | Not listed | Yes | Yes |
 | Sign-in | OAuth page, security code | Email + password | Email + password |
-| Works today | Yes | Sign-in fails: the cloud now rejects its empty registration token | Yes |
+| Sign-in, as of November 2026 | Works | Fails: the cloud rejects its empty registration token | Works |
 | Account password | Not stored | Stored in Home Assistant | Used once, never stored |
 | State updates | Push | Polling | Polling |
-| State after a command | — | Assumed, even after some failures | "Locking…" until the cloud confirms |
-| Who can unlock | Anyone, with the security code | Anyone, no code | Only Home Assistant users you choose; never automations; optional code |
-| Two commands at once | — | Could reach the cloud out of order | Sent one at a time, in order |
-| Tests | None | None | 63, including inside a real Home Assistant core |
+| State after a command | — | Assumed, even after some failures | "Locking…" while it reads the door back, then whatever the cloud reports |
+| Who can unlock | Anyone, with the security code | Anyone, no code | Only calls made by Home Assistant users you choose; optional code |
+| Two commands at once | — | Could reach the cloud out of order | One at a time, in order; one that cannot start in time is dropped, not sent late |
+| Tests | None | None | 75, most of them inside a real Home Assistant core |
 
 ## Requirements
 
@@ -82,8 +82,11 @@ restricted.**
 Open the integration's **Configure** dialog:
 
 - **Who may unlock** — the Home Assistant users allowed to unlock. Nobody is
-  allowed until you choose someone. Automations have no user behind them, so
-  they can never unlock, by accident or otherwise.
+  allowed until you choose someone. Each unlock must come from a call made by
+  one of them. An automation that fires on its own has no user behind it and is
+  refused, even when something an allowed user did triggered it. A user who is
+  later disabled or deleted stops being allowed, and permission is checked
+  again just before the unlock is sent.
 - **Unlock code** (optional) — 4–8 digits an allowed user must also supply. The
   lock card does not prompt for it, because Home Assistant would then demand a
   code for locking too. Pass it in the action instead:
@@ -96,9 +99,17 @@ Open the integration's **Configure** dialog:
     code: "4812"
   ```
 
-  The code is kept as a salted hash and is never shown again. Leave the field
-  blank to keep it; tick "Remove the saved unlock code" to drop it.
+  The saved code is kept as a salted hash and the settings dialog never shows
+  it again. Leave the field blank to keep it; tick "Remove the saved unlock
+  code" to drop it. After five wrong codes in a row, code entry is refused for
+  five minutes.
 
+  A code you type into an action is ordinary action data to Home Assistant: it
+  stays in any script you save it in, and appears in traces and in Home
+  Assistant's internal event for that call. Do not put it in scripts or
+  dashboards that other people can read.
+
+The list says who made the call, not that a person is standing at a screen.
 Things that act as an allowed user count as that user: a script they start, a
 voice assistant linked to their account, a tool holding their access token, a
 wall tablet left logged in as them. Use the code, or a separate Home Assistant
@@ -117,9 +128,15 @@ the lock entity: Home Assistant would then add it to every call.
 - **What it does not protect against.** Anyone with administrator access to
   your Home Assistant can change who may unlock. Secure Home Assistant itself.
 - **Truthfulness over convenience.** After a command the entity shows
-  "locking"/"unlocking" until a fresh reading arrives, and "unavailable" if
-  none does. State is polled, so a manual turn of the key shows up at the next
-  poll.
+  "locking"/"unlocking" while it reads the door back, for up to about 25
+  seconds. It then shows whatever the cloud last reported, which is the old
+  position if the door never moved, and "unavailable" if the readings failed.
+  A command that Home Assistant accepted is not proof that the door moved:
+  check the state. State is polled, so a manual turn of the key shows up at the
+  next poll.
+- **A lying cloud.** The door's position comes from the vendor's cloud. A
+  compromised cloud could report "locked" for an open door. It cannot make
+  this integration send an unlock.
 - **Supply chain.** Install from a tagged release and review updates. This
   repository is one person's fork.
 
@@ -134,7 +151,8 @@ pytest
 ```
 
 The tests run the cloud client against a local fake of the vendor API, and the
-integration inside a real Home Assistant core.
+integration inside a real Home Assistant core. They do not contact the vendor,
+so they cannot show that the vendor's API still behaves as the fake does.
 
 ## License
 

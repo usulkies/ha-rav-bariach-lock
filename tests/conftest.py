@@ -55,6 +55,7 @@ class FakeCloud:
         self.status_delay = 0.0
         self.command_delay = 0.0
         self.status_in_flight = 0
+        self.raw_status_body: str | None = None
         self.max_status_in_flight = 0
         self.refresh_body_status = "success"
         self.refresh_jwt_lifetime = 2400
@@ -113,6 +114,8 @@ class FakeCloud:
         try:
             if self.status_delay:
                 await asyncio.sleep(self.status_delay)
+            if self.raw_status_body is not None:
+                return web.Response(text=self.raw_status_body, content_type="application/json")
             scripted = self.status_responses.pop(0) if self.status_responses else (
                 200,
                 {"status": "success", "message": "", "data": dict(self.default_status)},

@@ -44,6 +44,10 @@ JWT_EXPIRY_BUFFER_SECONDS = 300   # Re-auth 5 min before JWT expiry
 # Whole-request deadline, so a stalled cloud call cannot hang a door command.
 REQUEST_TIMEOUT_SECONDS = 20
 
+# Replies are small; anything larger is refused rather than loaded into memory.
+RESPONSE_LIMIT_BYTES = 256 * 1024
+DISCOVERY_RESPONSE_LIMIT_BYTES = 4 * 1024 * 1024
+
 # How long to leave the cloud alone after HTTP 429 when it does not say, and at most.
 RATE_LIMIT_COOLDOWN_DEFAULT_SECONDS = 60
 RATE_LIMIT_COOLDOWN_MAX_SECONDS = 900

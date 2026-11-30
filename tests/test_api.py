@@ -225,3 +225,31 @@ async def test_wrong_password_is_reported_as_rejected_credentials(api_module, cl
 
     with pytest.raises(api_module.RavBariachAuthError):
         await api.login(session, "owner@example.com", "wrong-pass")
+
+
+async def test_oversized_reply_is_refused_instead_of_being_loaded(api_module, cloud, session):
+    cloud.status_responses = [(200, {"status": "success", "data": {"padding": "x" * 2_000_000}})]
+    api = _client(api_module, cloud)
+
+    with pytest.raises(api_module.RavBariachConnectionError):
+        await api.get_status(session)
+
+
+async def test_absurdly_nested_reply_is_a_connection_error(api_module, cloud, session):
+    cloud.raw_status_body = "[" * 100_000 + "]" * 100_000
+    api = _client(api_module, cloud)
+
+    with pytest.raises(api_module.RavBariachConnectionError):
+        await api.get_status(session)
+
+
+async def test_command_is_not_sent_when_its_guard_says_no_at_the_last_moment(api_module, cloud, session):
+    api = _client(api_module, cloud)
+
+    async def no_longer_allowed() -> bool:
+        return False
+
+    with pytest.raises(api_module.RavBariachError):
+        await api.unlock(session, guard=no_longer_allowed)
+
+    assert cloud.commands == []

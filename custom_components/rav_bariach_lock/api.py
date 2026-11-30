@@ -11,7 +11,7 @@ import logging
 import math
 import time
 from email.utils import parsedate_to_datetime
-from typing import Any
+from typing import Any, Awaitable, Callable
 
 from aiohttp import ClientError, ClientSession, ClientTimeout
 
@@ -24,10 +24,12 @@ from .const import (
     API_REGISTRATION_TOKEN,
     API_STATUS_ENDPOINT,
     API_SYNC_ENDPOINT,
+    DISCOVERY_RESPONSE_LIMIT_BYTES,
     JWT_EXPIRY_BUFFER_SECONDS,
     RATE_LIMIT_COOLDOWN_DEFAULT_SECONDS,
     RATE_LIMIT_COOLDOWN_MAX_SECONDS,
     REQUEST_TIMEOUT_SECONDS,
+    RESPONSE_LIMIT_BYTES,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -170,6 +172,7 @@ class RavBariachAPI:
         *,
         jwt: str | None = None,
         rejection_statuses: tuple[int, ...] = (401, 403),
+        size_limit: int = RESPONSE_LIMIT_BYTES,
     ) -> tuple[Any, dict]:
         if time.monotonic() < self._rate_limited_until:
             raise RavBariachConnectionError(f"{operation}: waiting out the cloud's rate limit")
@@ -195,9 +198,14 @@ class RavBariachAPI:
                     raise RavBariachConnectionError(f"{operation}: rate limited by the cloud")
                 if resp.status != 200:
                     raise RavBariachConnectionError(f"{operation}: HTTP {resp.status}")
+                raw = bytearray()
+                async for chunk in resp.content.iter_chunked(8192):
+                    raw += chunk
+                    if len(raw) > size_limit:
+                        raise RavBariachConnectionError(f"{operation}: reply too large")
                 try:
-                    body = await resp.json(content_type=None)
-                except ValueError as err:
+                    body = json.loads(raw)
+                except (ValueError, RecursionError) as err:
                     raise RavBariachConnectionError(f"{operation}: unreadable reply") from err
                 return resp.headers, body if isinstance(body, dict) else {}
         except (ClientError, asyncio.TimeoutError) as err:
@@ -267,6 +275,7 @@ class RavBariachAPI:
             {"userToken": self._user_token, "devices": []},
             "device discovery",
             jwt=jwt,
+            size_limit=DISCOVERY_RESPONSE_LIMIT_BYTES,
         )
         data = body.get("data")
         entries = data.get("smartLocks") if isinstance(data, dict) else None
@@ -289,10 +298,19 @@ class RavBariachAPI:
     async def lock(self, session: ClientSession) -> None:
         await self._command(session, OPERATION_LOCK)
 
-    async def unlock(self, session: ClientSession) -> None:
-        await self._command(session, OPERATION_UNLOCK)
+    async def unlock(
+        self, session: ClientSession, guard: Callable[[], Awaitable[bool]] | None = None
+    ) -> None:
+        """Send an unlock. `guard` is asked once more just before it goes out,
+        after any wait for an earlier command or a new session token."""
+        await self._command(session, OPERATION_UNLOCK, guard)
 
-    async def _command(self, session: ClientSession, operation: str) -> None:
+    async def _command(
+        self,
+        session: ClientSession,
+        operation: str,
+        guard: Callable[[], Awaitable[bool]] | None = None,
+    ) -> None:
         # A command that cannot start promptly is dropped, never sent late.
         try:
             async with asyncio.timeout(self._command_admission_timeout):
@@ -303,6 +321,8 @@ class RavBariachAPI:
             ) from err
         try:
             jwt = await self._session_jwt(session)
+            if guard is not None and not await guard():
+                raise RavBariachError("lock command: no longer permitted")
             try:
                 _, body = await self._post(
                     session,

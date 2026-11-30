@@ -457,3 +457,172 @@ async def test_options_reject_a_user_id_that_does_not_exist(hass, wired):
         await _save_options(hass, entry, unlock_users=["not-a-real-user-id"])
 
     assert not entry.options.get("unlock_users")
+
+
+def _entity(hass):
+    return hass.data["lock"].get_entity(_lock_entity_id(hass))
+
+
+async def test_a_bare_method_call_cannot_reuse_the_identity_of_an_earlier_unlock(hass, wired):
+    owner = await _owner(hass)
+    await _setup(hass, options={"unlock_users": [owner.id]})
+    await _unlock(hass, _lock_entity_id(hass), owner)
+
+    with pytest.raises(HomeAssistantError):
+        await _entity(hass).async_unlock()
+    await _settle(hass)
+
+    assert wired.commands == ["OPEN"]
+
+
+async def test_a_bare_method_call_cannot_reuse_the_identity_of_an_earlier_lock(hass, wired):
+    owner = await _owner(hass)
+    await _setup(hass, options={"unlock_users": [owner.id]})
+    await hass.services.async_call(
+        "lock",
+        "lock",
+        {"entity_id": _lock_entity_id(hass)},
+        blocking=True,
+        context=Context(user_id=owner.id),
+    )
+
+    with pytest.raises(HomeAssistantError):
+        await _entity(hass).async_unlock()
+    await _settle(hass)
+
+    assert wired.commands == ["CLOSE"]
+
+
+async def test_an_ordinary_user_who_is_not_on_the_list_cannot_unlock(hass, wired):
+    from homeassistant.auth.const import GROUP_ID_USER
+
+    owner = await _owner(hass)
+    child = await hass.auth.async_create_user("Child", group_ids=[GROUP_ID_USER])
+    await _setup(hass, options={"unlock_users": [owner.id]})
+
+    with pytest.raises(HomeAssistantError):
+        await _unlock(hass, _lock_entity_id(hass), child)
+
+    assert wired.commands == []
+
+
+async def test_an_automation_cannot_unlock_even_when_an_allowed_user_triggers_it(hass, wired):
+    from homeassistant.setup import async_setup_component
+
+    owner = await _owner(hass)
+    await _setup(hass, options={"unlock_users": [owner.id]})
+    assert await async_setup_component(
+        hass,
+        "automation",
+        {
+            "automation": {
+                "trigger": {"platform": "event", "event_type": "open_sesame"},
+                "action": {"action": "lock.unlock", "target": {"entity_id": _lock_entity_id(hass)}},
+            }
+        },
+    )
+
+    hass.bus.async_fire("open_sesame", context=Context(user_id=owner.id))
+    await hass.async_block_till_done()
+    await _settle(hass)
+
+    assert wired.commands == []
+
+
+async def test_a_deactivated_user_left_on_the_list_cannot_unlock(hass, wired):
+    await _owner(hass)  # Home Assistant will not deactivate its first user
+    partner = await _owner(hass, "Partner")
+    await _setup(hass, options={"unlock_users": [partner.id]})
+    await hass.auth.async_deactivate_user(partner)
+
+    with pytest.raises(HomeAssistantError):
+        await _unlock(hass, _lock_entity_id(hass), partner)
+
+    assert wired.commands == []
+
+
+async def test_permission_is_checked_again_just_before_the_unlock_is_sent(hass, wired):
+    await _owner(hass)  # Home Assistant will not deactivate its first user
+    owner = await _owner(hass, "Partner")
+    await _setup(hass, options={"unlock_users": [owner.id]})
+    entity_id = _lock_entity_id(hass)
+    wired.command_delay = 0.2
+
+    lock_call = hass.async_create_task(
+        hass.services.async_call("lock", "lock", {"entity_id": entity_id}, blocking=True)
+    )
+    await asyncio.sleep(0.05)
+    unlock_call = hass.async_create_task(_unlock(hass, entity_id, owner))
+    await asyncio.sleep(0.05)
+    await hass.auth.async_deactivate_user(owner)
+    await lock_call
+    with pytest.raises(HomeAssistantError):
+        await unlock_call
+    await _settle(hass)
+
+    assert wired.commands == ["CLOSE"]
+
+
+async def _setup_with_code(hass, monkeypatch, max_failures=2, lockout=0.3):
+    from custom_components.rav_bariach_lock import lock as lock_module
+    from custom_components.rav_bariach_lock.unlock_code import make_verifier
+
+    monkeypatch.setattr(lock_module, "CODE_MAX_FAILURES", max_failures)
+    monkeypatch.setattr(lock_module, "CODE_LOCKOUT_SECONDS", lockout)
+    owner = await _owner(hass)
+    await _setup(
+        hass, options={"unlock_users": [owner.id], "unlock_code_verifier": make_verifier("4812")}
+    )
+    return owner, _lock_entity_id(hass)
+
+
+async def test_repeated_wrong_codes_lock_code_entry_out_for_a_while(hass, wired, monkeypatch):
+    owner, entity_id = await _setup_with_code(hass, monkeypatch)
+
+    for guess in ("0000", "1111"):
+        with pytest.raises(HomeAssistantError):
+            await _unlock(hass, entity_id, owner, code=guess)
+    with pytest.raises(HomeAssistantError):
+        await _unlock(hass, entity_id, owner, code="4812")
+    assert wired.commands == []
+
+    await asyncio.sleep(0.35)
+    await _unlock(hass, entity_id, owner, code="4812")
+    await _settle(hass)
+    assert wired.commands == ["OPEN"]
+
+
+async def test_an_unlock_without_a_code_does_not_count_as_a_wrong_guess(hass, wired, monkeypatch):
+    owner, entity_id = await _setup_with_code(hass, monkeypatch)
+
+    for _ in range(3):
+        with pytest.raises(HomeAssistantError):
+            await _unlock(hass, entity_id, owner)
+    await _unlock(hass, entity_id, owner, code="4812")
+    await _settle(hass)
+
+    assert wired.commands == ["OPEN"]
+
+
+async def test_a_refused_caller_cannot_make_an_allowed_unlock_fail(hass, wired, monkeypatch):
+    import time
+
+    from custom_components.rav_bariach_lock import lock as lock_module
+
+    owner, entity_id = await _setup_with_code(hass, monkeypatch)
+    guest = await _owner(hass, "Guest")
+
+    def slow_match(code, verifier):
+        time.sleep(0.2)
+        return code == "4812"
+
+    monkeypatch.setattr(lock_module, "code_matches", slow_match)
+
+    allowed = hass.async_create_task(_unlock(hass, entity_id, owner, code="4812"))
+    await asyncio.sleep(0.05)
+    with pytest.raises(HomeAssistantError):
+        await _unlock(hass, entity_id, guest, code="4812")
+    await allowed
+    await _settle(hass)
+
+    assert wired.commands == ["OPEN"]
