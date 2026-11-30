@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import socket
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
@@ -147,6 +148,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         device_id=entry.data[CONF_DEVICE_ID],
         user_token=entry.data[CONF_USER_TOKEN],
         lock_id=entry.data[CONF_LOCK_ID],
+        ipv4_session=lambda: async_get_clientsession(hass, family=socket.AF_INET),
     )
     coordinator = RavBariachCoordinator(hass, api, entry)
     await coordinator.async_config_entry_first_refresh()

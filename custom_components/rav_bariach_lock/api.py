@@ -13,7 +13,7 @@ import time
 from email.utils import parsedate_to_datetime
 from typing import Any, Awaitable, Callable
 
-from aiohttp import ClientError, ClientSession, ClientTimeout
+from aiohttp import ClientConnectorError, ClientError, ClientSession, ClientTimeout
 
 from .const import (
     API_BASE_URL,
@@ -102,6 +102,12 @@ def _retry_after(headers: Any) -> float:
     return min(max(seconds, 1.0), RATE_LIMIT_COOLDOWN_MAX_SECONDS)
 
 
+def _os_reason(err: ClientConnectorError) -> str:
+    """The operating system's reason for a failed connection; never anything from the cloud."""
+    reason = getattr(err.os_error, "strerror", None)
+    return reason if isinstance(reason, str) and reason else type(err.os_error).__name__
+
+
 def _device_info(device_id: str) -> dict:
     return {
         "isPhysicalDevice": "true",
@@ -148,6 +154,7 @@ class RavBariachAPI:
         base_url: str = API_BASE_URL,
         request_timeout: float = REQUEST_TIMEOUT_SECONDS,
         command_admission_timeout: float = REQUEST_TIMEOUT_SECONDS,
+        ipv4_session: Callable[[], ClientSession] | None = None,
     ) -> None:
         self._device_id = device_id
         self._user_token = user_token
@@ -155,6 +162,7 @@ class RavBariachAPI:
         self._base_url = base_url
         self._timeout = ClientTimeout(total=request_timeout)
         self._command_admission_timeout = command_admission_timeout
+        self._ipv4_session = ipv4_session
         self._jwt: str | None = None
         self._rate_limited_until = 0.0
         self._auth_lock = asyncio.Lock()
@@ -167,6 +175,32 @@ class RavBariachAPI:
         return self._user_token
 
     async def _post(
+        self,
+        session: ClientSession,
+        endpoint: str,
+        payload: dict,
+        operation: str,
+        **options: Any,
+    ) -> tuple[Any, dict]:
+        try:
+            return await self._exchange(session, endpoint, payload, operation, **options)
+        except ClientConnectorError as first:
+            # No connection was made, so nothing was sent and trying again
+            # cannot repeat a command. The cloud publishes IPv6 addresses, and
+            # a host with no IPv6 route fails here; the second try is IPv4-only.
+            fallback = self._ipv4_session() if self._ipv4_session is not None else None
+            if fallback is None or fallback is session:
+                raise RavBariachConnectionError(
+                    f"{operation}: could not connect ({_os_reason(first)})"
+                ) from first
+            try:
+                return await self._exchange(fallback, endpoint, payload, operation, **options)
+            except ClientConnectorError as second:
+                raise RavBariachConnectionError(
+                    f"{operation}: could not connect ({_os_reason(second)})"
+                ) from second
+
+    async def _exchange(
         self,
         session: ClientSession,
         endpoint: str,
@@ -214,6 +248,8 @@ class RavBariachAPI:
                 except (ValueError, RecursionError) as err:
                     raise RavBariachConnectionError(f"{operation}: unreadable reply") from err
                 return resp.headers, body if isinstance(body, dict) else {}
+        except ClientConnectorError:
+            raise
         except (ClientError, asyncio.TimeoutError) as err:
             raise RavBariachConnectionError(f"{operation}: {type(err).__name__}") from err
 

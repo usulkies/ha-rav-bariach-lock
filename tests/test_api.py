@@ -274,3 +274,84 @@ async def test_session_token_with_absurd_nesting_is_a_connection_error(api_modul
 
     with pytest.raises(api_module.RavBariachConnectionError):
         await api.get_status(session)
+
+
+class _FixedResolver:
+    """Resolves every name to one address, standing in for a family that does or does not work."""
+
+    def __init__(self, address: str, port: int | None = None) -> None:
+        self._address = address
+        self._port = port
+
+    async def resolve(self, host, port=0, family=0):
+        import socket
+
+        return [
+            {
+                "hostname": host,
+                "host": self._address,
+                "port": self._port or port,
+                "family": socket.AF_INET,
+                "proto": 0,
+                "flags": socket.AI_NUMERICHOST,
+            }
+        ]
+
+    async def close(self) -> None:
+        return None
+
+
+def _named(cloud) -> str:
+    return cloud.base_url.replace("127.0.0.1", "cloud.test")
+
+
+def _session(closed_port: bool = False):
+    """A session that reaches the fake cloud, or one sent to a port nothing listens on."""
+    import aiohttp
+
+    resolver = _FixedResolver("127.0.0.1", port=1 if closed_port else None)
+    return aiohttp.ClientSession(
+        connector=aiohttp.TCPConnector(resolver=resolver, use_dns_cache=False)
+    )
+
+
+async def test_read_falls_back_to_the_ipv4_session_when_the_first_cannot_connect(api_module, cloud):
+    async with _session(closed_port=True) as unreachable, _session() as ipv4:
+        api = api_module.RavBariachAPI(
+            device_id="device-1",
+            user_token="user-token-1",
+            lock_id=7,
+            base_url=_named(cloud),
+            ipv4_session=lambda: ipv4,
+        )
+
+        status = await api.get_status(unreachable)
+
+    assert status["locked"] is True
+
+
+async def test_command_that_could_not_connect_is_sent_once_over_ipv4(api_module, cloud):
+    async with _session(closed_port=True) as unreachable, _session() as ipv4:
+        api = api_module.RavBariachAPI(
+            device_id="device-1",
+            user_token="user-token-1",
+            lock_id=7,
+            base_url=_named(cloud),
+            ipv4_session=lambda: ipv4,
+        )
+
+        await api.lock(unreachable)
+
+    assert cloud.commands == ["CLOSE"]
+
+
+async def test_connection_failure_names_the_reason_when_there_is_no_fallback(api_module, cloud):
+    async with _session(closed_port=True) as unreachable:
+        api = api_module.RavBariachAPI(
+            device_id="device-1", user_token="user-token-1", lock_id=7, base_url=_named(cloud)
+        )
+
+        with pytest.raises(api_module.RavBariachConnectionError) as raised:
+            await api.get_status(unreachable)
+
+    assert "could not connect (Connect call failed" in str(raised.value)

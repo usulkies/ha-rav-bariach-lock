@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import re
+import socket
 import uuid
 from typing import Any
 
@@ -68,6 +69,9 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self._api: RavBariachAPI | None = None
         self._discovered_locks: list[dict] = []
 
+    def _ipv4_session(self):
+        return async_get_clientsession(self.hass, family=socket.AF_INET)
+
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> config_entries.ConfigFlowResult:
@@ -76,7 +80,9 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             self._email = user_input[CONF_EMAIL].strip()
             self._device_id = str(uuid.uuid4())
-            self._api = RavBariachAPI(device_id=self._device_id)
+            self._api = RavBariachAPI(
+                device_id=self._device_id, ipv4_session=self._ipv4_session
+            )
             session = async_get_clientsession(self.hass)
             try:
                 await self._api.login(session, self._email, user_input["password"])
@@ -148,7 +154,9 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         entry = self.hass.config_entries.async_get_entry(self.context["entry_id"])
 
         if user_input is not None:
-            api = RavBariachAPI(device_id=entry.data[CONF_DEVICE_ID])
+            api = RavBariachAPI(
+                device_id=entry.data[CONF_DEVICE_ID], ipv4_session=self._ipv4_session
+            )
             session = async_get_clientsession(self.hass)
             try:
                 await api.login(session, entry.data[CONF_EMAIL], user_input["password"])
