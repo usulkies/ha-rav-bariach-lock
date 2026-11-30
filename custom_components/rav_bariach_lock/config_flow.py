@@ -23,13 +23,16 @@ from homeassistant.helpers.selector import (
 )
 
 from .api import RavBariachAPI, RavBariachAuthError, RavBariachError
+from .unlock_code import make_verifier
 from .const import (
+    CONF_CLEAR_UNLOCK_CODE,
     CONF_DEVICE_ID,
     CONF_EMAIL,
     CONF_LOCK_ID,
     CONF_POLL_INTERVAL,
     CONF_POLLING_ENABLED,
     CONF_UNLOCK_CODE,
+    CONF_UNLOCK_CODE_VERIFIER,
     CONF_USER_TOKEN,
     DOMAIN,
     POLL_INTERVAL_DEFAULT,
@@ -185,12 +188,19 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
             if code and not re.fullmatch(UNLOCK_CODE_PATTERN, code):
                 errors[CONF_UNLOCK_CODE] = "invalid_unlock_code"
             else:
+                # The code is kept only as a salted hash, and a blank field
+                # leaves the saved one in place, so it is never sent back out.
+                verifier = current.get(CONF_UNLOCK_CODE_VERIFIER, "")
+                if code:
+                    verifier = await self.hass.async_add_executor_job(make_verifier, code)
+                elif user_input.get(CONF_CLEAR_UNLOCK_CODE):
+                    verifier = ""
                 return self.async_create_entry(
                     title="",
                     data={
                         CONF_POLLING_ENABLED: user_input[CONF_POLLING_ENABLED],
                         CONF_POLL_INTERVAL: user_input[CONF_POLL_INTERVAL],
-                        CONF_UNLOCK_CODE: code,
+                        CONF_UNLOCK_CODE_VERIFIER: verifier,
                     },
                 )
 
@@ -213,10 +223,8 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
                             mode=NumberSelectorMode.SLIDER,
                         )
                     ),
-                    vol.Optional(
-                        CONF_UNLOCK_CODE,
-                        description={"suggested_value": current.get(CONF_UNLOCK_CODE, "")},
-                    ): _PASSWORD_FIELD,
+                    vol.Optional(CONF_UNLOCK_CODE): _PASSWORD_FIELD,
+                    vol.Optional(CONF_CLEAR_UNLOCK_CODE, default=False): BooleanSelector(),
                 }
             ),
             errors=errors,

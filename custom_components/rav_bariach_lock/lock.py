@@ -16,7 +16,8 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from . import RavBariachCoordinator
 from .api import RavBariachAuthError, RavBariachError
 from .confirm import wait_for_lock_state
-from .const import CONF_LOCK_ID, CONF_UNLOCK_CODE, DOMAIN, UNLOCK_CODE_PATTERN
+from .const import CONF_LOCK_ID, CONF_UNLOCK_CODE_VERIFIER, DOMAIN, UNLOCK_CODE_PATTERN
+from .unlock_code import code_matches
 from .unlock_policy import unlock_permitted
 
 _LOGGER = logging.getLogger(__name__)
@@ -34,8 +35,9 @@ async def async_setup_entry(
 class RavBariachLock(CoordinatorEntity[RavBariachCoordinator], LockEntity):
     """The door lock.
 
-    The state shown is always the last reading from the cloud. A command only
-    switches the entity to "locking"/"unlocking" until a fresh reading arrives.
+    The position shown is always the coordinator's last reading from the cloud.
+    A command only switches the entity to "locking"/"unlocking" until fresh
+    readings have been taken; it never decides the position itself.
     """
 
     _attr_has_entity_name = True
@@ -54,17 +56,20 @@ class RavBariachLock(CoordinatorEntity[RavBariachCoordinator], LockEntity):
         )
         self._attr_is_locking = False
         self._attr_is_unlocking = False
+        # Counts commands. Only the newest one may change the pending
+        # indication or own the confirmation task.
+        self._generation = 0
         self._confirm_task: asyncio.Task | None = None
 
     @property
-    def _configured_code(self) -> str | None:
-        return self._entry.options.get(CONF_UNLOCK_CODE) or None
+    def _code_verifier(self) -> str | None:
+        return self._entry.options.get(CONF_UNLOCK_CODE_VERIFIER) or None
 
     @property
     def code_format(self) -> str | None:
         # Home Assistant shows its code prompt only while this is set, so it is
         # offered for unlocking and never gets in the way of locking.
-        if self._configured_code and self.is_locked:
+        if self._code_verifier and self.is_locked:
             return UNLOCK_CODE_PATTERN
         return None
 
@@ -86,64 +91,77 @@ class RavBariachLock(CoordinatorEntity[RavBariachCoordinator], LockEntity):
         await self._send(locking=True)
 
     async def async_unlock(self, **kwargs) -> None:
-        if not unlock_permitted(
-            entered_code=kwargs.get("code"), configured_code=self._configured_code
-        ):
+        verifier = self._code_verifier
+        code_correct = bool(verifier) and await self.hass.async_add_executor_job(
+            code_matches, kwargs.get("code"), verifier
+        )
+        if not unlock_permitted(code_configured=bool(verifier), code_correct=code_correct):
             raise HomeAssistantError("Unlock refused by this integration's unlock policy")
         await self._send(locking=False)
 
     async def _send(self, *, locking: bool) -> None:
+        self._generation += 1
+        generation = self._generation
         if self._confirm_task is not None:
             self._confirm_task.cancel()
             self._confirm_task = None
+        self._attr_is_locking = locking
+        self._attr_is_unlocking = not locking
+        self.async_write_ha_state()
+
         api = self.coordinator.api
         session = async_get_clientsession(self.hass)
-        self._set_pending(locking=locking, unlocking=not locking)
         try:
             if locking:
                 await api.lock(session)
             else:
                 await api.unlock(session)
         except RavBariachAuthError as err:
-            self._set_pending(locking=False, unlocking=False)
+            # Rejected before reaching the door; nothing to read back.
+            self._clear_pending(generation)
             self._entry.async_start_reauth(self.hass)
             raise HomeAssistantError(
                 "The cloud rejected the stored sign-in. Re-authenticate the integration."
             ) from err
         except RavBariachError as err:
-            self._set_pending(locking=False, unlocking=False)
-            # The command may or may not have reached the door: show what the cloud says.
-            await self.coordinator.async_request_refresh()
+            self._start_confirmation(generation, locking)
             raise HomeAssistantError(f"Door command failed ({err})") from err
-        except BaseException:
-            self._set_pending(locking=False, unlocking=False)
+        except asyncio.CancelledError:
+            # The request may already have reached the door.
+            self._start_confirmation(generation, locking)
             raise
+        self._start_confirmation(generation, locking)
 
+    def _start_confirmation(self, generation: int, locking: bool) -> None:
+        if generation != self._generation:
+            return
         self._confirm_task = self._entry.async_create_background_task(
-            self.hass, self._confirm(locking), f"{DOMAIN}_confirm_{self._lock_id}"
+            self.hass, self._confirm(generation, locking), f"{DOMAIN}_confirm_{self._lock_id}"
         )
 
-    async def _confirm(self, locking: bool) -> None:
-        api = self.coordinator.api
-        session = async_get_clientsession(self.hass)
-        reading = await wait_for_lock_state(lambda: api.get_status(session), locking)
-        # Not reached when a newer command cancelled this task, so the newer
-        # command's "locking"/"unlocking" indication is left alone.
-        self._confirm_task = None
+    async def _confirm(self, generation: int, locking: bool) -> None:
+        async def read() -> dict | None:
+            # Through the coordinator, so polls and confirmations share one
+            # ordered path and a rejected sign-in starts re-authentication.
+            await self.coordinator.async_refresh()
+            return self.coordinator.data if self.coordinator.last_update_success else None
+
+        await wait_for_lock_state(
+            read, locking, is_current=lambda: generation == self._generation
+        )
+        if generation == self._generation:
+            self._confirm_task = None
+        self._clear_pending(generation)
+
+    def _clear_pending(self, generation: int) -> None:
+        if generation != self._generation:
+            return
         self._attr_is_locking = False
         self._attr_is_unlocking = False
-        if reading is not None:
-            self.coordinator.publish(reading, "command")
-        else:
-            await self.coordinator.async_request_refresh()
-        self.async_write_ha_state()
-
-    def _set_pending(self, *, locking: bool, unlocking: bool) -> None:
-        self._attr_is_locking = locking
-        self._attr_is_unlocking = unlocking
         self.async_write_ha_state()
 
     async def async_will_remove_from_hass(self) -> None:
+        self._generation += 1
         if self._confirm_task is not None:
             self._confirm_task.cancel()
             self._confirm_task = None

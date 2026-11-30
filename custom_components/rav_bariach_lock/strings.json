@@ -6,12 +6,14 @@
         "data": {
           "polling_enabled": "Enable status polling",
           "poll_interval": "Polling interval (minutes)",
-          "unlock_code": "Unlock code"
+          "unlock_code": "New unlock code",
+          "clear_unlock_code": "Remove the saved unlock code"
         },
         "data_description": {
           "polling_enabled": "When disabled, the lock state is only updated after a lock/unlock command.",
           "poll_interval": "How often to check the lock state (5–60 minutes).",
-          "unlock_code": "4–8 digits that Home Assistant must be given before it unlocks the door. Leave empty for none; the unlock policy in unlock_policy.py decides what an empty code means."
+          "unlock_code": "4–8 digits that Home Assistant must be given before it unlocks the door. Leave blank to keep the code already saved; it is never shown again.",
+          "clear_unlock_code": "What a missing code means is decided by unlock_policy.py."
         }
       }
     },

@@ -1,4 +1,4 @@
-"""Confirm a door command by reading the state back from the cloud."""
+"""Confirm a door command against fresh readings taken after it."""
 from __future__ import annotations
 
 import asyncio
@@ -10,23 +10,24 @@ CONFIRM_DELAYS_SECONDS = (6, 6, 10)
 
 
 async def wait_for_lock_state(
-    fetch: Callable[[], Awaitable[dict[str, Any]]],
+    read: Callable[[], Awaitable[dict[str, Any] | None]],
     expected_locked: bool,
     delays: Iterable[float] = CONFIRM_DELAYS_SECONDS,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
-) -> dict[str, Any] | None:
-    """Poll until an online hub reports the expected state.
+    is_current: Callable[[], bool] = lambda: True,
+) -> bool:
+    """Read until an online hub reports the expected state; True if it did.
 
-    Returns the last reading obtained, or None if no read succeeded. The caller
-    publishes that reading as the truth; nothing here assumes the command worked.
+    `read` takes a fresh reading and returns None when that failed. It is the
+    reader's job to record what it saw; nothing is cached or assumed here.
+    `is_current` turns False once a newer command has taken over, which ends
+    the wait without another read.
     """
-    last: dict[str, Any] | None = None
     for delay in delays:
         await sleep(delay)
-        try:
-            last = await fetch()
-        except Exception:  # noqa: BLE001 - a failed read only means "not confirmed yet"
-            continue
-        if last.get("available") and last.get("locked") is expected_locked:
-            break
-    return last
+        if not is_current():
+            return False
+        reading = await read()
+        if reading and reading.get("available") and reading.get("locked") is expected_locked:
+            return True
+    return False

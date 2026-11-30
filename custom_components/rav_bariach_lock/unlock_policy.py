@@ -7,18 +7,15 @@ only thing standing between a Home Assistant service call and an open door.
 from __future__ import annotations
 
 
-def unlock_permitted(entered_code: str | None, configured_code: str | None) -> bool:
+def unlock_permitted(code_configured: bool, code_correct: bool) -> bool:
     """Return True only if this unlock request should be sent to the door.
 
-    entered_code:    what the caller typed in the Home Assistant code prompt,
-                     or passed as `code:` in a service call; None when absent.
-    configured_code: the code saved in the integration's options, or None when
-                     the owner has not set one.
+    code_configured: the owner saved an unlock code in the integration's options.
+    code_correct:    the caller supplied a code and it matches the saved one.
+                     Always False when no code is configured.
 
     TODO(owner): write the policy. Until then every unlock is refused.
-    Things to decide:
-      - No code configured: refuse (unlock only from the vendor app), or allow?
-      - Comparing codes: `hmac.compare_digest` avoids leaking how many leading
-        digits matched through timing.
+    The decision to make: when no code is configured, should Home Assistant be
+    able to unlock at all, or only the vendor app?
     """
     return False

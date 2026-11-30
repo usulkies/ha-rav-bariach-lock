@@ -162,3 +162,102 @@ async def test_sign_in_flow_creates_an_entry_without_the_password(hass, wired):
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["data"]["user_token"] == "user-token-1"
     assert "s3cret-pass" not in repr(result["data"])
+
+
+async def test_overlapping_lock_calls_are_confirmed_once_by_the_latest(hass, wired):
+    await _setup(hass)
+    entity_id = _lock_entity_id(hass)
+    wired.command_delay = 0.1
+    reads_before = wired.hits["status"]
+
+    await asyncio.gather(
+        hass.services.async_call("lock", "lock", {"entity_id": entity_id}, blocking=True),
+        hass.services.async_call("lock", "lock", {"entity_id": entity_id}, blocking=True),
+    )
+    await _settle(hass)
+
+    assert wired.commands == ["CLOSE", "CLOSE"]
+    assert wired.hits["status"] - reads_before == 1
+    assert hass.states.get(entity_id).state == "locked"
+
+
+async def test_cancelled_lock_call_still_reads_the_door_back(hass, wired):
+    await _setup(hass)
+    entity_id = _lock_entity_id(hass)
+    entity = hass.data["lock"].get_entity(entity_id)
+    wired.command_delay = 0.3
+    reads_before = wired.hits["status"]
+
+    call = hass.async_create_task(entity.async_lock())
+    await asyncio.sleep(0.05)
+    call.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await call
+    await asyncio.sleep(0.2)
+    await hass.async_block_till_done()
+
+    assert wired.hits["status"] > reads_before
+    assert hass.states.get(entity_id).state == "locked"
+
+
+async def test_failed_reads_after_a_command_show_unavailable_not_an_old_reading(hass, wired):
+    await _setup(hass)
+    entity_id = _lock_entity_id(hass)
+    wired.status_responses = [(500, None), (500, None)]
+
+    await hass.services.async_call("lock", "lock", {"entity_id": entity_id}, blocking=True)
+    await _settle(hass)
+
+    assert hass.states.get(entity_id).state == "unavailable"
+
+
+async def test_first_reading_after_an_offline_spell_is_not_announced_as_a_door_event(hass, wired):
+    wired.default_status = {"status": 1, "batteryLevel": 80, "isAvailable": 0}
+    entry = await _setup(hass)
+    coordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
+    wired.default_status = {"status": 0, "batteryLevel": 80, "isAvailable": 1}
+
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert coordinator.last_action is None
+
+
+async def _save_options(hass, entry, **fields):
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    form = result
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"polling_enabled": True, "poll_interval": 5.0, **fields}
+    )
+    await hass.async_block_till_done()
+    return form, result
+
+
+async def test_saved_unlock_code_is_neither_stored_nor_shown_again(hass, wired):
+    entry = await _setup(hass)
+
+    await _save_options(hass, entry, unlock_code="481209")
+    form, _ = await _save_options(hass, entry)
+
+    assert entry.options.get("unlock_code_verifier")
+    assert "481209" not in repr(dict(entry.options))
+    assert "481209" not in repr([getattr(key, "description", None) for key in form["data_schema"].schema])
+
+
+async def test_blank_unlock_code_field_keeps_the_saved_code(hass, wired):
+    entry = await _setup(hass)
+    await _save_options(hass, entry, unlock_code="481209")
+    saved = entry.options["unlock_code_verifier"]
+
+    await _save_options(hass, entry)
+
+    assert entry.options["unlock_code_verifier"] == saved
+
+
+async def test_unlock_code_can_be_cleared(hass, wired):
+    entry = await _setup(hass)
+    await _save_options(hass, entry, unlock_code="481209")
+
+    await _save_options(hass, entry, clear_unlock_code=True)
+
+    assert not entry.options.get("unlock_code_verifier")

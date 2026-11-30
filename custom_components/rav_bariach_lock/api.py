@@ -22,6 +22,8 @@ from .const import (
     API_STATUS_ENDPOINT,
     API_SYNC_ENDPOINT,
     JWT_EXPIRY_BUFFER_SECONDS,
+    RATE_LIMIT_COOLDOWN_DEFAULT_SECONDS,
+    RATE_LIMIT_COOLDOWN_MAX_SECONDS,
     REQUEST_TIMEOUT_SECONDS,
 )
 
@@ -71,6 +73,19 @@ def _jwt_from_headers(headers: Any) -> str | None:
     return words[-1]
 
 
+def _jwt_is_fresh(token: str) -> bool:
+    exp = _jwt_expiry(token)
+    return exp is not None and time.time() < exp - JWT_EXPIRY_BUFFER_SECONDS
+
+
+def _retry_after(headers: Any) -> float:
+    try:
+        seconds = float(headers.get("Retry-After", ""))
+    except (TypeError, ValueError):
+        seconds = RATE_LIMIT_COOLDOWN_DEFAULT_SECONDS
+    return min(max(seconds, 1.0), RATE_LIMIT_COOLDOWN_MAX_SECONDS)
+
+
 def _device_info(device_id: str) -> dict:
     return {
         "isPhysicalDevice": "true",
@@ -116,13 +131,16 @@ class RavBariachAPI:
         lock_id: int | None = None,
         base_url: str = API_BASE_URL,
         request_timeout: float = REQUEST_TIMEOUT_SECONDS,
+        command_admission_timeout: float = REQUEST_TIMEOUT_SECONDS,
     ) -> None:
         self._device_id = device_id
         self._user_token = user_token
         self._lock_id = lock_id
         self._base_url = base_url
         self._timeout = ClientTimeout(total=request_timeout)
+        self._command_admission_timeout = command_admission_timeout
         self._jwt: str | None = None
+        self._rate_limited_until = 0.0
         self._auth_lock = asyncio.Lock()
         # Held from before authentication until the reply, so two commands for
         # the same door can never overtake each other on the way to the cloud.
@@ -141,6 +159,8 @@ class RavBariachAPI:
         *,
         jwt: str | None = None,
     ) -> tuple[Any, dict]:
+        if time.monotonic() < self._rate_limited_until:
+            raise RavBariachConnectionError(f"{operation}: waiting out the cloud's rate limit")
         headers = dict(HEADERS_BASE)
         if jwt:
             headers["authorization"] = f"Bearer {jwt}"
@@ -155,6 +175,9 @@ class RavBariachAPI:
             ) as resp:
                 if resp.status in (401, 403):
                     raise RavBariachAuthError(f"{operation}: rejected by the cloud")
+                if resp.status == 429:
+                    self._rate_limited_until = time.monotonic() + _retry_after(resp.headers)
+                    raise RavBariachConnectionError(f"{operation}: rate limited by the cloud")
                 if resp.status != 200:
                     raise RavBariachConnectionError(f"{operation}: HTTP {resp.status}")
                 try:
@@ -188,15 +211,18 @@ class RavBariachAPI:
         self._user_token = user_token
         self._jwt = jwt
 
-    async def _session_jwt(self, session: ClientSession, *, force: bool = False) -> str:
+    async def _session_jwt(self, session: ClientSession, *, rejected: str | None = None) -> str:
+        """Return a usable session token, refreshing it when needed.
+
+        `rejected` names a token the cloud just refused. If another caller has
+        already replaced it, the replacement is used rather than refreshing again.
+        """
         async with self._auth_lock:
-            if self._jwt and not force:
-                exp = _jwt_expiry(self._jwt)
-                if exp is not None and time.time() < exp - JWT_EXPIRY_BUFFER_SECONDS:
-                    return self._jwt
+            if self._jwt and self._jwt != rejected and _jwt_is_fresh(self._jwt):
+                return self._jwt
             if not self._user_token:
                 raise RavBariachAuthError("no user token stored")
-            headers, _ = await self._post(
+            headers, body = await self._post(
                 session,
                 API_REFRESH_ENDPOINT,
                 {
@@ -209,8 +235,8 @@ class RavBariachAPI:
                 "token refresh",
             )
             jwt = _jwt_from_headers(headers)
-            if not jwt:
-                raise RavBariachConnectionError("token refresh: no session token in reply")
+            if body.get("status") != "success" or not jwt or not _jwt_is_fresh(jwt):
+                raise RavBariachConnectionError("token refresh: no usable session token in reply")
             self._jwt = jwt
             return jwt
 
@@ -250,7 +276,15 @@ class RavBariachAPI:
         await self._command(session, OPERATION_UNLOCK)
 
     async def _command(self, session: ClientSession, operation: str) -> None:
-        async with self._command_lock:
+        # A command that cannot start promptly is dropped, never sent late.
+        try:
+            async with asyncio.timeout(self._command_admission_timeout):
+                await self._command_lock.acquire()
+        except TimeoutError as err:
+            raise RavBariachConnectionError(
+                "lock command: another command is still in progress"
+            ) from err
+        try:
             jwt = await self._session_jwt(session)
             try:
                 _, body = await self._post(
@@ -262,10 +296,13 @@ class RavBariachAPI:
                 )
             except RavBariachAuthError:
                 # A door command is never replayed; the next call gets a fresh session.
-                self._jwt = None
+                if self._jwt == jwt:
+                    self._jwt = None
                 raise
             if body.get("status") != "success":
                 raise RavBariachConnectionError("lock command: not accepted by the cloud")
+        finally:
+            self._command_lock.release()
 
     async def get_status(self, session: ClientSession) -> dict[str, Any]:
         """{"locked": bool | None, "battery": int | None, "available": bool}"""
@@ -275,7 +312,7 @@ class RavBariachAPI:
             _, body = await self._post(session, API_STATUS_ENDPOINT, payload, "status", jwt=jwt)
         except RavBariachAuthError:
             # Reads are safe to repeat: the session token may simply have been revoked early.
-            jwt = await self._session_jwt(session, force=True)
+            jwt = await self._session_jwt(session, rejected=jwt)
             _, body = await self._post(session, API_STATUS_ENDPOINT, payload, "status", jwt=jwt)
         if body.get("status") != "success":
             raise RavBariachConnectionError("status: not accepted by the cloud")

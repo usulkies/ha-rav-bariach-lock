@@ -36,7 +36,8 @@ Home Assistant  →  DESI cloud (desismart.io)  →  Wi-Fi bridge  →  lock (BL
 | Errors | Could include the server's reply | Fixed text only |
 | Unknown or offline readings | Could be reported as "unlocked" | Reported as unknown / unavailable |
 | Unlock | Always allowed | Goes through `unlock_policy.py`; refused until you write the policy |
-| Timeouts | None of its own | 20 seconds per request |
+| Timeouts | None of its own | 20 seconds per request; a command that cannot start in time is dropped, not sent late |
+| Rate limiting | Ignored | Backs off for the time the cloud asks |
 
 ## Installation
 
@@ -60,14 +61,18 @@ passes through `unlock_permitted()` in
 every unlock; locking is never restricted.
 
 An optional unlock code (4–8 digits) can be saved in the integration's options.
-When one is set, Home Assistant asks for it while the door is locked and passes
-it to the policy.
+When one is set, Home Assistant asks for it while the door is locked. The
+policy is told whether a code is configured and whether the one supplied was
+correct. The code is kept as a salted hash and is never shown again; leave the
+field blank to keep it, or tick "Remove the saved unlock code".
 
 ## Security notes
 
 - The long-lived user token is stored in Home Assistant's config entry
   (`.storage/core.config_entries`), like other integrations' tokens. Protect
-  your Home Assistant backups accordingly. The unlock code is stored there too.
+  your Home Assistant backups accordingly. The unlock code is stored there as a
+  salted hash; a short numeric code can still be guessed from it by someone
+  who has the file.
 - This uses an unofficial API. The vendor can change or block it at any time.
 - State is polled, not pushed. A manual turn of the key shows up at the next poll.
 

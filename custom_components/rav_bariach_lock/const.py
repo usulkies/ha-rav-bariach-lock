@@ -23,7 +23,9 @@ CONF_USER_TOKEN = "user_token"       # DESI long-lived token, stored in config e
 # Options keys
 CONF_POLLING_ENABLED = "polling_enabled"
 CONF_POLL_INTERVAL = "poll_interval"      # minutes
-CONF_UNLOCK_CODE = "unlock_code"
+CONF_UNLOCK_CODE = "unlock_code"                    # form field only; never stored
+CONF_UNLOCK_CODE_VERIFIER = "unlock_code_verifier"  # salted hash kept in options
+CONF_CLEAR_UNLOCK_CODE = "clear_unlock_code"
 UNLOCK_CODE_PATTERN = r"^\d{4,8}$"
 
 # Polling defaults
@@ -37,6 +39,10 @@ JWT_EXPIRY_BUFFER_SECONDS = 300   # Re-auth 5 min before JWT expiry
 
 # Whole-request deadline, so a stalled cloud call cannot hang a door command.
 REQUEST_TIMEOUT_SECONDS = 20
+
+# How long to leave the cloud alone after HTTP 429 when it does not say, and at most.
+RATE_LIMIT_COOLDOWN_DEFAULT_SECONDS = 60
+RATE_LIMIT_COOLDOWN_MAX_SECONDS = 900
 
 # Lock state values (from API)
 LOCK_STATE_LOCKED = 1

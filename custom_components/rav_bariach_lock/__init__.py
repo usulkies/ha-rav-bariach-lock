@@ -92,20 +92,17 @@ class RavBariachCoordinator(DataUpdateCoordinator):
         return self.update_interval is not None
 
     def _announce_transition(self, new: dict[str, Any], source: str) -> None:
-        # Only a change between two known readings from an online hub is a door
-        # event; an unknown or offline reading must never look like an unlock.
-        old_locked = (self.data or {}).get("locked")
-        new_locked = new.get("locked")
-        if old_locked is None or new_locked is None or not new.get("available"):
+        # A door event is a change between two known readings taken while the
+        # hub was online. Unknown, offline or first readings never count.
+        old = self.data or {}
+        old_locked, new_locked = old.get("locked"), new.get("locked")
+        if old_locked is None or new_locked is None:
+            return
+        if not old.get("available") or not new.get("available"):
             return
         if new_locked != old_locked:
             event_type = "NGP_LOCK_EVENT" if new_locked else "NGP_UNLOCK_EVENT"
             self._fire_lock_changed(new_locked, event_type, source)
-
-    def publish(self, reading: dict[str, Any], source: str) -> None:
-        """Adopt a reading obtained outside the polling schedule."""
-        self._announce_transition(reading, source)
-        self.async_set_updated_data(reading)
 
     async def _async_update_data(self) -> dict:
         session = async_get_clientsession(self.hass)

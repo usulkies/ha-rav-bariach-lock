@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import importlib
+import itertools
 import json
 import sys
 import time
@@ -28,11 +29,16 @@ _pkg.__path__ = [str(COMPONENT_DIR)]
 sys.modules.setdefault("rbl", _pkg)
 
 
+_jwt_serial = itertools.count(1)
+
+
 def make_jwt(lifetime: int = 2400) -> str:
     def part(obj: dict) -> str:
         return base64.urlsafe_b64encode(json.dumps(obj).encode()).rstrip(b"=").decode()
 
-    return f"{part({'alg': 'HS512'})}.{part({'exp': int(time.time()) + lifetime})}.sig"
+    # A serial number keeps tokens issued within the same second distinct, as real ones are.
+    serial = next(_jwt_serial)
+    return f"{part({'alg': 'HS512'})}.{part({'exp': int(time.time()) + lifetime, 'jti': serial})}.sig"
 
 
 class FakeCloud:
@@ -47,6 +53,9 @@ class FakeCloud:
         self.command_responses: list[tuple[int, dict | None]] = []
         self.hold_first_refresh: asyncio.Event | None = None
         self.status_delay = 0.0
+        self.command_delay = 0.0
+        self.refresh_body_status = "success"
+        self.refresh_jwt_lifetime = 2400
         self.default_status = {"status": 1, "batteryLevel": 80, "isAvailable": 1}
         self.base_url = ""
 
@@ -71,8 +80,8 @@ class FakeCloud:
         if status != 200:
             return web.json_response({"status": "unsuccess", "message": "nope", "data": ""}, status=status)
         return web.json_response(
-            {"status": "success", "message": "", "data": {}},
-            headers={"authorization": f"Bearer {make_jwt()}"},
+            {"status": self.refresh_body_status, "message": "", "data": {}},
+            headers={"authorization": f"Bearer {make_jwt(self.refresh_jwt_lifetime)}"},
         )
 
     async def sync(self, request: web.Request) -> web.Response:
@@ -89,16 +98,22 @@ class FakeCloud:
         self._count("status")
         if self.status_delay:
             await asyncio.sleep(self.status_delay)
-        code, body = self.status_responses.pop(0) if self.status_responses else (
+        scripted = self.status_responses.pop(0) if self.status_responses else (
             200,
             {"status": "success", "message": "", "data": dict(self.default_status)},
         )
-        return web.json_response(body if body is not None else {}, status=code)
+        code, body, *rest = scripted
+        extra = rest[0] if rest else {}
+        if extra.get("delay"):
+            await asyncio.sleep(extra["delay"])
+        return web.json_response(body if body is not None else {}, status=code, headers=extra.get("headers"))
 
     async def command(self, request: web.Request) -> web.Response:
         self._count("command")
         payload = await request.json()
         self.commands.append(payload.get("operation"))
+        if self.command_delay:
+            await asyncio.sleep(self.command_delay)
         code, body = self.command_responses.pop(0) if self.command_responses else (
             200,
             {"status": "success", "message": "", "data": ""},

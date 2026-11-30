@@ -136,3 +136,58 @@ async def test_discovery_lists_locks_on_the_account(api_module, cloud, session):
     locks = await api.get_smart_locks(session)
 
     assert locks == [{"id": 7, "name": "Front door", "mac": "AA:BB"}]
+
+
+async def test_rate_limited_cloud_is_left_alone_for_the_time_it_asked(api_module, cloud, session):
+    cloud.status_responses = [(429, None, {"headers": {"Retry-After": "120"}})]
+    api = _client(api_module, cloud)
+
+    with pytest.raises(api_module.RavBariachConnectionError):
+        await api.get_status(session)
+    with pytest.raises(api_module.RavBariachConnectionError):
+        await api.get_status(session)
+
+    assert cloud.hits["status"] == 1
+
+
+async def test_late_rejection_of_an_old_session_does_not_force_another_refresh(api_module, cloud, session):
+    cloud.status_responses = [(403, None), (403, None, {"delay": 0.2})]
+    api = _client(api_module, cloud)
+
+    first, second = await asyncio.gather(api.get_status(session), api.get_status(session))
+
+    assert first["locked"] is True and second["locked"] is True
+    assert cloud.hits["refresh"] == 2
+
+
+async def test_refresh_reply_that_declares_failure_is_not_trusted(api_module, cloud, session):
+    cloud.refresh_body_status = "unsuccess"
+    api = _client(api_module, cloud)
+
+    with pytest.raises(api_module.RavBariachConnectionError):
+        await api.get_status(session)
+
+    assert cloud.hits.get("status", 0) == 0
+
+
+async def test_already_expired_session_token_is_not_accepted(api_module, cloud, session):
+    cloud.refresh_jwt_lifetime = -60
+    api = _client(api_module, cloud)
+
+    with pytest.raises(api_module.RavBariachConnectionError):
+        await api.get_status(session)
+
+    assert cloud.hits.get("status", 0) == 0
+
+
+async def test_command_stuck_behind_another_gives_up_instead_of_running_late(api_module, cloud, session):
+    cloud.command_delay = 0.5
+    api = _client(api_module, cloud, command_admission_timeout=0.1)
+
+    running = asyncio.create_task(api.lock(session))
+    await asyncio.sleep(0.05)
+    with pytest.raises(api_module.RavBariachConnectionError):
+        await api.unlock(session)
+    await running
+
+    assert cloud.commands == ["CLOSE"]
