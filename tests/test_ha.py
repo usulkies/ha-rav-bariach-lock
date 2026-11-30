@@ -146,7 +146,7 @@ async def test_failed_lock_command_does_not_show_locked(hass, wired):
     wired.default_status = {"status": 0, "batteryLevel": 80, "isAvailable": 1}
     await _setup(hass)
     entity_id = _lock_entity_id(hass)
-    wired.command_responses = [(500, None)]
+    wired.command_responses = [(400, None)]
 
     with pytest.raises(HomeAssistantError):
         await hass.services.async_call("lock", "lock", {"entity_id": entity_id}, blocking=True)
@@ -214,7 +214,8 @@ async def test_cancelled_lock_call_still_reads_the_door_back(hass, wired):
     await hass.async_block_till_done()
 
     assert wired.hits["status"] > reads_before
-    assert hass.states.get(entity_id).state == "locked"
+    # The command may or may not have reached the door.
+    assert hass.states.get(entity_id).state == "unknown"
 
 
 async def test_failed_reads_after_a_command_show_unavailable_not_an_old_reading(hass, wired):

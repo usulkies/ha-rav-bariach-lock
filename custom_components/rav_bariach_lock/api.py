@@ -67,6 +67,10 @@ class RavBariachConnectionError(RavBariachError):
     """Transport failure, timeout, redirect, server error or an unusable reply."""
 
 
+class RavBariachUncertainError(RavBariachConnectionError):
+    """The request may have reached the cloud; whether it was carried out is unknown."""
+
+
 def _jwt_expiry(token: str) -> int | None:
     parts = token.split(".")
     if len(parts) != 3:
@@ -277,24 +281,28 @@ class RavBariachAPI:
                         self._rate_limited_until, time.monotonic() + _retry_after(resp.headers)
                     )
                     raise RavBariachConnectionError(f"{operation}: rate limited by the cloud")
+                if resp.status >= 500:
+                    raise RavBariachUncertainError(f"{operation}: HTTP {resp.status}")
                 if resp.status != 200:
                     raise RavBariachConnectionError(f"{operation}: HTTP {resp.status}")
+                # From here the cloud has answered 200, so it acted on the request.
                 if resp.headers.get("Content-Encoding", "identity").lower() != "identity":
-                    raise RavBariachConnectionError(f"{operation}: compressed reply refused")
+                    raise RavBariachUncertainError(f"{operation}: compressed reply refused")
                 raw = bytearray()
                 async for chunk in resp.content.iter_chunked(8192):
                     raw += chunk
                     if len(raw) > size_limit:
-                        raise RavBariachConnectionError(f"{operation}: reply too large")
+                        raise RavBariachUncertainError(f"{operation}: reply too large")
                 try:
                     body = json.loads(raw)
                 except (ValueError, RecursionError) as err:
-                    raise RavBariachConnectionError(f"{operation}: unreadable reply") from err
+                    raise RavBariachUncertainError(f"{operation}: unreadable reply") from err
                 return resp.headers, body if isinstance(body, dict) else {}
         except ClientConnectorError:
             raise
         except (ClientError, asyncio.TimeoutError) as err:
-            raise RavBariachConnectionError(f"{operation}: {type(err).__name__}") from err
+            # Past the connection, the request may already be on its way.
+            raise RavBariachUncertainError(f"{operation}: {type(err).__name__}") from err
 
     async def login(self, session: ClientSession, email: str, password: str) -> None:
         """Interactive sign-in. Obtains the user token; the password is not stored."""
@@ -381,21 +389,29 @@ class RavBariachAPI:
         return locks
 
     async def lock(
-        self, session: ClientSession, accepted: Callable[[], None] | None = None
+        self,
+        session: ClientSession,
+        accepted: Callable[[], None] | None = None,
+        unsure: Callable[[], None] | None = None,
     ) -> None:
-        """Send a lock. `accepted` is called once the cloud has accepted it,
-        before any later command can start, so acceptances are seen in order."""
-        await self._command(session, OPERATION_LOCK, accepted=accepted)
+        """Send a lock.
+
+        `accepted` is called once the cloud has accepted it, `unsure` when it
+        may have been delivered but no usable answer came back. Either runs
+        before any later command can start, so outcomes are seen in order.
+        """
+        await self._command(session, OPERATION_LOCK, None, accepted, unsure)
 
     async def unlock(
         self,
         session: ClientSession,
         guard: Callable[[], Awaitable[bool]] | None = None,
         accepted: Callable[[], None] | None = None,
+        unsure: Callable[[], None] | None = None,
     ) -> None:
         """Send an unlock. `guard` is asked once more just before it goes out,
         after any wait for an earlier command or a new session token."""
-        await self._command(session, OPERATION_UNLOCK, guard, accepted)
+        await self._command(session, OPERATION_UNLOCK, guard, accepted, unsure)
 
     async def async_close(self) -> None:
         """Refuse further door commands and wait for the one in flight."""
@@ -409,6 +425,7 @@ class RavBariachAPI:
         operation: str,
         guard: Callable[[], Awaitable[bool]] | None = None,
         accepted: Callable[[], None] | None = None,
+        unsure: Callable[[], None] | None = None,
     ) -> None:
         # A command that cannot start promptly is dropped, never sent late.
         try:
@@ -440,6 +457,10 @@ class RavBariachAPI:
                 # A door command is never replayed; the next call gets a fresh session.
                 if self._jwt == jwt:
                     self._jwt = None
+                raise
+            except (RavBariachUncertainError, asyncio.CancelledError):
+                if unsure is not None:
+                    unsure()
                 raise
             if body.get("status") != "success":
                 raise RavBariachConnectionError("lock command: not accepted by the cloud")

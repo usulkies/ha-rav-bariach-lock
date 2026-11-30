@@ -22,7 +22,7 @@ class CommandMemory:
 
     Updating never waits for the disk, so a slow write cannot hold a door
     command or a reading. One writer runs at a time and always writes the
-    latest state; a failed write is retried at the next update.
+    latest state; a write that raises is retried at the next update.
     """
 
     def __init__(self, hass: HomeAssistant, entry_id: str) -> None:

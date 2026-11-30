@@ -122,7 +122,7 @@ def test_showing_a_reading_again_never_changes_the_answer(position):
     stamps = (None, 50, 100, 150)
     commands = [None] + [
         position.Command(locked=locked, mark=mark, floor=floor)
-        for locked, mark, floor in itertools.product((True, False), stamps, stamps)
+        for locked, mark, floor in itertools.product((True, False, None), stamps, stamps)
         if floor is None or mark is None or floor >= mark
     ]
     for command, high, high_locked, locked, info_at, taken_after in itertools.product(
@@ -164,3 +164,34 @@ def test_a_stored_memory_comes_back_as_it_was_saved(position):
 )
 def test_anything_unusable_found_in_storage_starts_from_nothing(position, stored):
     assert position.Memory.from_stored(stored) == position.Memory()
+
+
+def test_two_answers_for_the_same_lock_info_leave_the_position_unknown(position):
+    memory = position.judge(reading(False, 200), position.Memory())[2]
+
+    locked, uncertain, memory = position.judge(reading(True, 200), memory)
+
+    assert (locked, uncertain) == (None, True)
+    # Neither a repeat nor older info settles it; only newer info does.
+    assert position.judge(reading(True, 200), memory)[:2] == (None, True)
+    assert position.judge(reading(False, 200), memory)[:2] == (None, True)
+    assert position.judge(reading(True, 100), memory)[:2] == (None, True)
+    assert position.judge(reading(True, 201), memory)[:2] == (True, False)
+
+
+def test_a_command_whose_delivery_is_unknown_leaves_the_position_unknown_until_news(position):
+    memory = position.Memory(
+        high=100, high_locked=True, command=position.Command(locked=None, mark=100)
+    )
+
+    for seen in (reading(True, 100), reading(False, 100), reading(False, None)):
+        locked, uncertain, memory = position.judge(seen, memory)
+        assert (locked, uncertain) == (None, True)
+
+    assert position.judge(reading(False, 150), memory)[:2] == (False, False)
+
+
+def test_a_command_of_unknown_delivery_survives_storage(position):
+    memory = position.Memory(high=100, high_locked=True, command=position.Command(locked=None, mark=100))
+
+    assert position.Memory.from_stored(memory.as_stored()) == memory

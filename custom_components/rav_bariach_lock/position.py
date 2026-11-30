@@ -27,20 +27,24 @@ def _is_optional_stamp(value: Any) -> bool:
 class Command:
     """A door command the cloud accepted.
 
+    `locked` is None for a command that may or may not have been delivered.
     `mark` is the newest stamp seen before the command was sent, `floor` the
     stamp of the first reading taken after it was accepted. Info stamped above
     the floor reached the cloud after the command; info above the mark but not
     above the floor may have arrived on either side of it.
     """
 
-    locked: bool
+    locked: bool | None
     mark: int | None
     floor: int | None = None
 
 
 @dataclass(frozen=True)
 class Memory:
-    """What is known so far: the newest lock info seen and the last accepted command."""
+    """What is known so far: the newest lock info seen and the last accepted command.
+
+    `high_locked` is None when that info was reported with two different positions.
+    """
 
     high: int | None = None
     high_locked: bool | None = None
@@ -68,7 +72,7 @@ class Memory:
         if raw is not None:
             if (
                 not isinstance(raw, dict)
-                or not isinstance(raw.get("locked"), bool)
+                or raw.get("locked") not in (True, False, None)
                 or not _is_optional_stamp(raw.get("mark"))
                 or not _is_optional_stamp(raw.get("floor"))
             ):
@@ -96,21 +100,24 @@ def judge(
     # Info older than something already seen, or undated, proves nothing new.
     dated = stamp is not None and (memory.high is None or stamp >= memory.high)
 
+    if dated:
+        # The same info reported with a second position settles neither.
+        disputed = stamp == memory.high and locked != memory.high_locked
+        memory = replace(memory, high=stamp, high_locked=None if disputed else locked)
+
     if command is None:
-        if dated:
-            return locked, False, replace(memory, high=stamp, high_locked=locked)
-        if memory.high is None or locked == memory.high_locked:
-            return locked, False, memory
+        if dated or memory.high is None or locked == memory.high_locked:
+            shown = memory.high_locked if dated else locked
+            return shown, shown is None, memory
         return None, True, memory
 
     predates = False
     if dated:
         if command.floor is not None and stamp > command.floor:
-            return locked, False, Memory(high=stamp, high_locked=locked)
+            return memory.high_locked, memory.high_locked is None, replace(memory, command=None)
         if command.floor is None and taken_after:
-            command = replace(command, floor=stamp)
+            memory = replace(memory, command=replace(command, floor=stamp))
         predates = stamp == command.mark
-        memory = Memory(high=stamp, high_locked=locked, command=command)
     if predates or locked is command.locked:
         return command.locked, True, memory
     return None, True, memory

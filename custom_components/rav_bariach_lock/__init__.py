@@ -29,7 +29,7 @@ from .const import (
     DOMAIN,
     POLL_INTERVAL_DEFAULT,
 )
-from .position import Command, judge
+from .position import Command, Memory, judge
 from .unlock_code import make_verifier
 
 _LOGGER = logging.getLogger(__name__)
@@ -88,11 +88,15 @@ class RavBariachCoordinator(DataUpdateCoordinator):
         """The newest lock-info stamp seen; take it before sending a command."""
         return self._memory.state.high
 
-    def note_command(self, locked: bool, mark: int | None) -> None:
-        """Record a command the cloud accepted. It replaces any earlier one."""
+    def note_command(self, locked: bool | None, mark: int | None) -> None:
+        """Record a command the cloud accepted, or with None one that may have been delivered.
+
+        It replaces any earlier one. Called while the client still holds its
+        command lock, so entities are told afterwards, outside it.
+        """
         self._memory.accepted += 1
         self._memory.update(replace(self._memory.state, command=Command(locked=locked, mark=mark)))
-        self.async_update_listeners()
+        self.hass.loop.call_soon(self.async_update_listeners)
 
     async def async_close(self) -> None:
         """Let a command or a reading in flight finish, then stop writing to storage."""
@@ -131,11 +135,18 @@ class RavBariachCoordinator(DataUpdateCoordinator):
     def polling_active(self) -> bool:
         return self.update_interval is not None
 
-    def _announce_transition(self, new: dict[str, Any], source: str) -> None:
-        # A door event is a change between two known readings taken while the
-        # hub was online. Unknown, offline or first readings never count.
+    def _announce_transition(self, known: Memory, new: dict[str, Any], source: str) -> None:
+        # A door event is a change between two known positions, each read
+        # while the hub was online, the second from newer lock info than the
+        # first. Unknown, offline, first, stale or disputed readings never count.
         old = self.data or {}
-        old_locked, new_locked = old.get("locked"), new.get("locked")
+        before = self._memory.state
+        if known.high is None:
+            # A cloud that does not stamp its readings: consecutive replies are all there is.
+            old_locked, new_locked = old.get("locked"), new.get("locked")
+        else:
+            # Stale readings leave the memory as it was, so they show no change here.
+            old_locked, new_locked = before.high_locked, known.high_locked
         if old_locked is None or new_locked is None:
             return
         if not old.get("available") or not new.get("available"):
@@ -154,17 +165,16 @@ class RavBariachCoordinator(DataUpdateCoordinator):
                 raise ConfigEntryAuthFailed("The cloud rejected the stored sign-in") from err
             except RavBariachError as err:
                 raise UpdateFailed(str(err)) from err
-            self._announce_transition(result, "poll")
             # Nothing is awaited from here until the reading is installed, so
             # the memory and the reading it was judged against change together.
-            self._memory.update(
-                judge(
-                    result,
-                    self._memory.state,
-                    # A reading that overlapped a command may have been taken before it.
-                    taken_after=accepted == self._memory.accepted,
-                )[2]
-            )
+            known = judge(
+                result,
+                self._memory.state,
+                # A reading that overlapped a command may have been taken before it.
+                taken_after=accepted == self._memory.accepted,
+            )[2]
+            self._announce_transition(known, result, "poll")
+            self._memory.update(known)
             return result
 
 

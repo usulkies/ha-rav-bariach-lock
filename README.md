@@ -43,7 +43,7 @@ and why this integration can too.
 | Who can unlock | Anyone, with the security code | Anyone, no code | Only calls made by Home Assistant users you choose; optional code |
 | Host without IPv6 | — | Connection can fail | Retries once over IPv4 |
 | Two commands at once | — | Could reach the cloud out of order | One at a time, in order; an unlock that a newer command overtook, or any command that cannot start in time, is dropped rather than sent late |
-| Tests | None | None | More than 140, over half of them inside a real Home Assistant core |
+| Tests | None | None | More than 150, half of them inside a real Home Assistant core |
 
 ## Requirements
 
@@ -174,15 +174,23 @@ ask whether it did. For these locks:
   to do this", not "the bolt moved".
 - The cloud's reading takes over again once it carries lock info that this
   integration can tell is newer than the command. It tells by comparing the
-  cloud's own info stamps, so it cannot always tell: info that reached the
-  cloud between the last poll and the command looks the same as info that
-  arrived just after it. Until provably newer info arrives, a reading that
-  agrees with the command leaves the position assumed, and one that
-  contradicts it makes the position **unknown**. Sending another command
-  also settles it.
+  cloud's own info stamps, which leaves three cases:
+  - The reading still carries the info the cloud had before the command. It
+    is known to be older, so the commanded position stays, assumed, even
+    though the reading says otherwise. This is the usual case.
+  - The reading carries info first seen after the command, which may have
+    reached the cloud just before it or just after. If it agrees with the
+    command the position stays assumed; if it contradicts it the position is
+    **unknown**.
+  - The reading carries info newer than a reading taken after the command.
+    It is believed, and the assumed mark goes away.
+- A command that may or may not have been delivered (no answer, a server
+  error, a cancelled call) also makes the position **unknown**. It is not
+  sent again. Newer lock info or another command settles it.
 - The same caution applies without a command: a reading that carries older
   info than one already seen, or no stamp at all, and contradicts it is shown
-  as unknown rather than believed.
+  as unknown rather than believed, and so is the same info reported with two
+  different positions.
 - A turn of the key or the thumb-turn is not seen at all until the app next
   reads the lock.
 - The lock event and the last action sensor only report changes the cloud

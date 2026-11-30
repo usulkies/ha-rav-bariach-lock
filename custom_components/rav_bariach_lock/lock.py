@@ -231,14 +231,14 @@ class RavBariachLock(CoordinatorEntity[RavBariachCoordinator], LockEntity):
 
         api = self.coordinator.api
         session = async_get_clientsession(self.hass)
-        accepted = functools.partial(
-            self.coordinator.note_command, locking, self.coordinator.info_mark
-        )
+        mark = self.coordinator.info_mark
+        accepted = functools.partial(self.coordinator.note_command, locking, mark)
+        unsure = functools.partial(self.coordinator.note_command, None, mark)
         try:
             if locking:
-                await api.lock(session, accepted)
+                await api.lock(session, accepted, unsure)
             else:
-                await api.unlock(session, guard, accepted)
+                await api.unlock(session, guard, accepted, unsure)
         except RavBariachError as err:
             # Whatever went wrong, the door is read back: an earlier command may
             # have moved it, and a rejected sign-in surfaces through that read.
@@ -267,12 +267,15 @@ class RavBariachLock(CoordinatorEntity[RavBariachCoordinator], LockEntity):
             await self.coordinator.async_refresh()
             return self.coordinator.data if self.coordinator.last_update_success else None
 
-        await wait_for_lock_state(
-            read, locking, is_current=lambda: turn == self._owner
-        )
-        if turn == self._owner:
-            self._confirm_task = None
-        self._clear_pending(turn)
+        try:
+            await wait_for_lock_state(
+                read, locking, is_current=lambda: turn == self._owner
+            )
+        finally:
+            # Also when the wait fails, or the entity would stay "locking".
+            if turn == self._owner:
+                self._confirm_task = None
+            self._clear_pending(turn)
 
     def _clear_pending(self, turn: int) -> None:
         if turn != self._owner:

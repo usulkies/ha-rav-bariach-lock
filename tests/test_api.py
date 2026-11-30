@@ -469,3 +469,79 @@ async def test_closing_the_client_waits_for_the_command_in_flight_and_refuses_la
     with pytest.raises(api_module.RavBariachError):
         await api.unlock(session)
     assert cloud.commands == ["CLOSE"]
+
+
+async def _send_lock(api, session, api_module):
+    seen = []
+    with pytest.raises(api_module.RavBariachError):
+        await api.lock(
+            session, accepted=lambda: seen.append("accepted"), unsure=lambda: seen.append("unsure")
+        )
+    return seen
+
+
+async def test_a_command_with_no_reply_is_reported_as_possibly_delivered(api_module, cloud, session):
+    cloud.command_delay = 0.5
+    api = _client(api_module, cloud, request_timeout=0.1)
+
+    assert await _send_lock(api, session, api_module) == ["unsure"]
+    assert cloud.commands == ["CLOSE"]
+
+
+@pytest.mark.parametrize("reply", [(500, None), (502, None)])
+async def test_a_server_error_after_a_command_is_reported_as_possibly_delivered(
+    api_module, cloud, session, reply
+):
+    cloud.command_responses = [reply]
+    api = _client(api_module, cloud)
+
+    assert await _send_lock(api, session, api_module) == ["unsure"]
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [(400, None), (403, None), (429, None), (200, {"status": "unsuccess", "message": "", "data": ""})],
+)
+async def test_a_command_the_cloud_turned_down_is_not_reported_as_possibly_delivered(
+    api_module, cloud, session, reply
+):
+    cloud.command_responses = [reply]
+    api = _client(api_module, cloud)
+
+    assert await _send_lock(api, session, api_module) == []
+
+
+async def test_a_command_that_never_left_is_not_reported_as_possibly_delivered(api_module, cloud, session):
+    seen = []
+
+    async def refuse() -> bool:
+        return False
+
+    api = _client(api_module, cloud)
+    with pytest.raises(api_module.RavBariachError):
+        await api.unlock(session, refuse, unsure=lambda: seen.append("unsure"))
+    unreachable = api_module.RavBariachAPI(
+        device_id="device-1", user_token="user-token-1", lock_id=7, base_url="http://127.0.0.1:1/api/mobile/"
+    )
+    unreachable._jwt = conftest_jwt()
+    with pytest.raises(api_module.RavBariachError):
+        await unreachable.lock(session, unsure=lambda: seen.append("unsure"))
+
+    assert seen == []
+    assert cloud.commands == []
+
+
+async def test_a_command_cancelled_while_it_is_out_is_reported_as_possibly_delivered(
+    api_module, cloud, session
+):
+    cloud.command_delay = 0.5
+    api = _client(api_module, cloud)
+    seen = []
+    call = asyncio.create_task(api.lock(session, unsure=lambda: seen.append("unsure")))
+    await asyncio.sleep(0.1)
+
+    call.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await call
+
+    assert seen == ["unsure"]

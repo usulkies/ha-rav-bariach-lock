@@ -132,7 +132,7 @@ async def test_one_reply_without_a_stamp_does_not_erase_the_command(hass, wired)
 
 async def test_a_command_the_cloud_refuses_is_not_shown_as_done(hass, wired):
     _, _, entity_id = await _setup_with_owner(hass, wired, STALE_UNLOCKED)
-    wired.command_responses = [(500, None)]
+    wired.command_responses = [(400, None)]
 
     with pytest.raises(HomeAssistantError):
         await hass.services.async_call("lock", "lock", {"entity_id": entity_id}, blocking=True)
@@ -237,6 +237,8 @@ async def test_older_info_cannot_bring_back_a_position_newer_info_replaced(hass,
     await hass.async_block_till_done()
 
     assert hass.states.get(entity_id).state == "unknown"
+    # The newer info was announced as a door event; the stale reading is not one.
+    assert coordinator.last_action["locked"] is False
 
 
 async def test_removing_the_integration_removes_the_stored_command(hass, wired, hass_storage):
@@ -338,3 +340,66 @@ async def test_a_poll_that_overlapped_the_command_cannot_date_later_info(hass, w
 
     # Both stamps may belong to info taken before the unlock was sent.
     assert hass.states.get(entity_id).state == "unknown"
+
+
+async def test_an_unlock_that_may_have_reached_the_door_shows_unknown(hass, wired):
+    entry, owner, entity_id = await _setup_with_owner(hass, wired, STALE_LOCKED)
+    wired.command_responses = [(500, None)]
+
+    with pytest.raises(HomeAssistantError):
+        await _unlock(hass, entity_id, owner)
+    await _settle(hass)
+
+    state = hass.states.get(entity_id)
+    assert state.state == "unknown"
+    assert state.attributes.get("assumed_state") is True
+
+    wired.default_status = {**STALE_UNLOCKED, "lastInfoDatetime": 2000}
+    await hass.data[DOMAIN][entry.entry_id]["coordinator"].async_refresh()
+    await hass.async_block_till_done()
+    assert hass.states.get(entity_id).state == "unlocked"
+
+
+async def test_door_events_come_from_newer_lock_info_only(hass, wired):
+    entry, _, _ = await _setup_with_owner(hass, wired, STALE_LOCKED)
+    coordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
+
+    wired.default_status = {**STALE_UNLOCKED, "lastInfoDatetime": 500}
+    await coordinator.async_refresh()
+    assert coordinator.last_action is None
+
+    wired.default_status = {**STALE_UNLOCKED, "lastInfoDatetime": 2000}
+    await coordinator.async_refresh()
+    assert coordinator.last_action["locked"] is False
+
+
+async def test_entities_are_told_of_an_accepted_command_after_the_next_command_may_start(hass, wired):
+    entry, _, entity_id = await _setup_with_owner(hass, wired, STALE_UNLOCKED)
+    coordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
+    held = []
+    coordinator.async_add_listener(lambda: held.append(coordinator.api._command_lock.locked()))
+
+    await hass.services.async_call("lock", "lock", {"entity_id": entity_id}, blocking=True)
+    await _settle(hass)
+
+    assert held and not any(held)
+
+
+async def test_a_failed_confirmation_does_not_leave_the_entity_locking(hass, wired, monkeypatch):
+    from custom_components.rav_bariach_lock import lock
+
+    _, _, entity_id = await _setup_with_owner(hass, wired, STALE_UNLOCKED)
+
+    async def boom(*args, **kwargs):
+        raise RavBariachErrorStandIn("confirmation failed")
+
+    monkeypatch.setattr(lock, "wait_for_lock_state", boom)
+
+    await hass.services.async_call("lock", "lock", {"entity_id": entity_id}, blocking=True)
+    await _settle(hass)
+
+    assert hass.states.get(entity_id).state == "locked"
+
+
+class RavBariachErrorStandIn(Exception):
+    """Something the confirmation did not expect."""
