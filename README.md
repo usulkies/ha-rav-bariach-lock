@@ -41,6 +41,7 @@ and why this integration can too.
 | State updates | Push | Polling | Polling |
 | State after a command | — | Assumed, even after some failures | "Locking…" while it reads the door back, then whatever the cloud reports |
 | Who can unlock | Anyone, with the security code | Anyone, no code | Only calls made by Home Assistant users you choose; optional code |
+| Host without IPv6 | — | Connection can fail | Retries once over IPv4 |
 | Two commands at once | — | Could reach the cloud out of order | One at a time, in order; an unlock that a newer command overtook, or any command that cannot start in time, is dropped rather than sent late |
 | Tests | None | None | More than 80, half of them inside a real Home Assistant core |
 
@@ -48,9 +49,31 @@ and why this integration can too.
 
 - A LockApp lock paired with a Wi-Fi bridge that is online. If the app cannot
   lock the door remotely, neither can this.
-- A LockApp account that has a **password**. If you sign in to the app with
-  Google, set a password in the app first (Profile → Change password).
+- A **separate LockApp account for Home Assistant**, with a password. See
+  [Use a second account](#use-a-second-account) for why.
 - Home Assistant 2024.12 or newer.
+
+### Use a second account
+
+The cloud keeps one signed-in session per account. If Home Assistant signs in
+with the account you use in the app, the app is signed out at once. Sign in to
+the app again and Home Assistant's sign-in stops working about 40 minutes
+later, when it next renews its session, and the lock goes unavailable until
+you re-authenticate, which signs the app out again.
+
+Give Home Assistant its own account instead:
+
+1. In the app, register a second account with an email address and a password.
+   A plus-address of your own mailbox works (`you+ha@example.com`).
+2. Signed in as yourself, invite that address to the lock as a permanent user,
+   and add it as a user of the Wi-Fi bridge with permission for the lock.
+3. Signed in as the new account, accept the invitation, and check that the lock
+   can be locked remotely from the app.
+4. Sign back in to the app as yourself. Use the new account only in Home
+   Assistant.
+
+The same applies between people: two phones on one account sign each other
+out. Each person needs their own account and an invitation.
 
 ## Installation
 
@@ -115,6 +138,18 @@ voice assistant linked to their account, a tool holding their access token, a
 wall tablet left logged in as them. Use the code, or a separate Home Assistant
 user that is not on the list, where that matters. Do not set a default code on
 the lock entity: Home Assistant would then add it to every call.
+
+## Troubleshooting
+
+- **"Cannot connect to DESI cloud API".** Home Assistant could not open a
+  connection; the log says why. The cloud publishes IPv6 addresses, and a
+  Home Assistant host without a working IPv6 route can fail there. The
+  integration retries once over IPv4, so this should now be rare.
+- **The lock became unavailable and Home Assistant asks to re-authenticate.**
+  Something else signed in with the same account. See
+  [Use a second account](#use-a-second-account).
+- **Unlock is refused.** Nobody is on the unlock list until you add them, the
+  call did not come from a listed user, or a code is required and was not given.
 
 ## Security notes
 
