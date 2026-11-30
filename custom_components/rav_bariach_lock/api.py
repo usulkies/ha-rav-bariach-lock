@@ -1,13 +1,17 @@
-"""DESI API client for Rav-Bariach LockApp."""
+"""DESI cloud client for Rav-Bariach LockApp.
+
+Kept free of Home Assistant imports so it can be tested on its own.
+"""
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import logging
 import time
 from typing import Any
 
-from aiohttp import ClientSession
+from aiohttp import ClientError, ClientSession, ClientTimeout
 
 from .const import (
     API_BASE_URL,
@@ -18,6 +22,7 @@ from .const import (
     API_STATUS_ENDPOINT,
     API_SYNC_ENDPOINT,
     JWT_EXPIRY_BUFFER_SECONDS,
+    REQUEST_TIMEOUT_SECONDS,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -30,26 +35,40 @@ HEADERS_BASE = {
     "accept-language": "he-IL",
 }
 
+OPERATION_LOCK = "CLOSE"
+OPERATION_UNLOCK = "OPEN"
 
-def _decode_jwt_exp(token: str) -> int | None:
-    try:
-        parts = token.split(".")
-        if len(parts) != 3:
-            return None
-        payload = parts[1]
-        padding = 4 - (len(payload) % 4)
-        if padding != 4:
-            payload += "=" * padding
-        return json.loads(base64.urlsafe_b64decode(payload)).get("exp")
-    except Exception:
+
+class RavBariachError(Exception):
+    """Base error. Messages are fixed text: never the server's reply or a credential."""
+
+
+class RavBariachAuthError(RavBariachError):
+    """The cloud definitively rejected the credentials or the stored user token."""
+
+
+class RavBariachConnectionError(RavBariachError):
+    """Transport failure, timeout, redirect, server error or an unusable reply."""
+
+
+def _jwt_expiry(token: str) -> int | None:
+    parts = token.split(".")
+    if len(parts) != 3:
         return None
+    try:
+        payload = parts[1] + "=" * (-len(parts[1]) % 4)
+        exp = json.loads(base64.urlsafe_b64decode(payload)).get("exp")
+    except (ValueError, AttributeError):
+        return None
+    return exp if isinstance(exp, int) and not isinstance(exp, bool) else None
 
 
-def _is_jwt_expired(token: str) -> bool:
-    exp = _decode_jwt_exp(token)
-    if exp is None:
-        return True
-    return time.time() >= (exp - JWT_EXPIRY_BUFFER_SECONDS)
+def _jwt_from_headers(headers: Any) -> str | None:
+    # The vendor has been seen putting extra words before the token, so take the last one.
+    words = str(headers.get("authorization", "")).split()
+    if not words or _jwt_expiry(words[-1]) is None:
+        return None
+    return words[-1]
 
 
 def _device_info(device_id: str) -> dict:
@@ -64,251 +83,200 @@ def _device_info(device_id: str) -> dict:
     }
 
 
-class RavBariachAuthError(Exception):
-    """Raised when authentication fails — triggers HA reauth flow."""
+def parse_status(raw: Any) -> dict[str, Any]:
+    """Turn a get-status payload into known values; anything unexpected becomes unknown."""
+    if not isinstance(raw, dict):
+        raw = {}
+
+    locked: bool | None = None
+    state = raw.get("status")
+    if not isinstance(state, bool) and state in (0, 1, "0", "1"):
+        locked = int(state) == 1
+
+    battery: int | None = None
+    level = raw.get("batteryLevel")
+    if isinstance(level, int) and not isinstance(level, bool) and 0 <= level <= 100:
+        battery = level
+
+    return {"locked": locked, "battery": battery, "available": raw.get("isAvailable") == 1}
 
 
 class RavBariachAPI:
-    """Async DESI API client.
+    """Async client for the endpoints the LockApp mobile app uses.
 
-    Auth strategy (post-setup):
-      - userToken is long-lived and stored in HA config entry.
-      - JWT is short-lived (~40 min); refreshed via /v4/login/user-token (no password).
-      - If refresh fails → RavBariachAuthError → HA reauth (user re-enters password).
-      - Full login (email+password) is ONLY used during initial config flow setup.
-
-    IMPORTANT quirks discovered via reverse engineering:
-      - registrationToken:"" is REQUIRED in refresh payload — omitting causes 500 errors.
-      - deviceInfo is REQUIRED in refresh payload — omitting causes 403.
-      - JWT is in the 3rd word of the authorization header (index 2), not index 1.
+    The password is used once, in `login`, and is not kept. Normal operation
+    runs on the long-lived user token; if the cloud rejects it the caller must
+    send the owner through re-authentication.
     """
 
     def __init__(
         self,
-        email: str,
-        password: str,
-        lock_id: int,
         device_id: str,
         user_token: str | None = None,
+        lock_id: int | None = None,
+        base_url: str = API_BASE_URL,
+        request_timeout: float = REQUEST_TIMEOUT_SECONDS,
     ) -> None:
-        self._email = email
-        self._password = password
-        self._lock_id = lock_id
         self._device_id = device_id
+        self._user_token = user_token
+        self._lock_id = lock_id
+        self._base_url = base_url
+        self._timeout = ClientTimeout(total=request_timeout)
         self._jwt: str | None = None
-        self._user_token: str | None = user_token
+        self._auth_lock = asyncio.Lock()
+        # Held from before authentication until the reply, so two commands for
+        # the same door can never overtake each other on the way to the cloud.
+        self._command_lock = asyncio.Lock()
 
     @property
     def user_token(self) -> str | None:
         return self._user_token
 
-    async def full_login(self, session: ClientSession) -> None:
-        """Full login with email + password. Only called during config flow setup."""
-        payload = {
-            "userLoginText": self._email,
-            "password": self._password,
-            "userToken": "",
-            "application": 4,
-            "registrationToken": "",
-            "deviceInfo": _device_info(self._device_id),
-        }
-        async with session.post(
-            f"{API_BASE_URL}{API_LOGIN_ENDPOINT}",
-            json=payload,
-            headers=HEADERS_BASE,
-        ) as resp:
-            if resp.status in (401, 403):
-                raise RavBariachAuthError("Invalid credentials")
-            resp.raise_for_status()
-            data = await resp.json()
-            jwt = resp.headers.get("authorization", "").replace("Bearer ", "")
-            user_token = data.get("data", {}).get("userToken")
-
-        if not jwt or not user_token:
-            raise RavBariachAuthError("Login response missing JWT or userToken")
-
-        self._jwt = jwt
-        self._user_token = user_token
-        _LOGGER.debug("Rav-Bariach: full login successful, userToken obtained")
-
-    # ------------------------------------------------------------------
-    # Auth — normal operation (refresh only, no password)
-    # ------------------------------------------------------------------
-
-    async def _refresh_jwt(self, session: ClientSession) -> None:
-        """Refresh JWT using stored userToken. Raises RavBariachAuthError on failure."""
-        if not self._user_token:
-            raise RavBariachAuthError("No userToken available — reauth required")
+    async def _post(
+        self,
+        session: ClientSession,
+        endpoint: str,
+        payload: dict,
+        operation: str,
+        *,
+        jwt: str | None = None,
+    ) -> tuple[Any, dict]:
+        headers = dict(HEADERS_BASE)
+        if jwt:
+            headers["authorization"] = f"Bearer {jwt}"
         try:
-            payload = {
-                "userToken": self._user_token,
+            # Redirects are refused: the body carries the password or the user token.
+            async with session.post(
+                f"{self._base_url}{endpoint}",
+                json=payload,
+                headers=headers,
+                allow_redirects=False,
+                timeout=self._timeout,
+            ) as resp:
+                if resp.status in (401, 403):
+                    raise RavBariachAuthError(f"{operation}: rejected by the cloud")
+                if resp.status != 200:
+                    raise RavBariachConnectionError(f"{operation}: HTTP {resp.status}")
+                try:
+                    body = await resp.json(content_type=None)
+                except ValueError as err:
+                    raise RavBariachConnectionError(f"{operation}: unreadable reply") from err
+                return resp.headers, body if isinstance(body, dict) else {}
+        except (ClientError, asyncio.TimeoutError) as err:
+            raise RavBariachConnectionError(f"{operation}: {type(err).__name__}") from err
+
+    async def login(self, session: ClientSession, email: str, password: str) -> None:
+        """Interactive sign-in. Obtains the user token; the password is not stored."""
+        headers, body = await self._post(
+            session,
+            API_LOGIN_ENDPOINT,
+            {
+                "userLoginText": email,
+                "password": password,
+                "userToken": "",
                 "application": 4,
                 "registrationToken": "",
                 "deviceInfo": _device_info(self._device_id),
-            }
-            async with session.post(
-                f"{API_BASE_URL}{API_REFRESH_ENDPOINT}",
-                json=payload,
-                headers=HEADERS_BASE,
-            ) as resp:
-                if resp.status in (401, 403):
-                    raise RavBariachAuthError("userToken rejected — reauth required")
-                resp.raise_for_status()
-                jwt = resp.headers.get("authorization", "").replace("Bearer ", "")
-                if not jwt:
-                    raise RavBariachAuthError("Refresh returned no JWT")
-                self._jwt = jwt
-                _LOGGER.debug("Rav-Bariach: JWT refreshed successfully")
-        except RavBariachAuthError:
-            raise
-        except Exception as err:
-            raise RavBariachAuthError(f"JWT refresh failed: {err}") from err
+            },
+            "login",
+        )
+        data = body.get("data")
+        user_token = data.get("userToken") if isinstance(data, dict) else None
+        jwt = _jwt_from_headers(headers)
+        if body.get("status") != "success" or not isinstance(user_token, str) or not user_token or not jwt:
+            raise RavBariachAuthError("login: credentials not accepted")
+        self._user_token = user_token
+        self._jwt = jwt
 
-    async def _ensure_auth(self, session: ClientSession) -> None:
-        """Ensure a valid JWT exists.
-
-        Flow:
-          1. JWT still valid → do nothing
-          2. JWT expired → try refresh (no password)
-          3. Refresh fails (userToken rejected/expired) → full login fallback
-          4. Full login fails → raise RavBariachAuthError → triggers HA reauth
-        """
-        if self._jwt and not _is_jwt_expired(self._jwt):
-            return
-        _LOGGER.debug("Rav-Bariach: JWT expired or missing, refreshing via userToken")
-        try:
-            await self._refresh_jwt(session)
-        except RavBariachAuthError:
-            _LOGGER.warning("Rav-Bariach: userToken rejected, falling back to full login")
-            await self.full_login(session)  # raises RavBariachAuthError if credentials wrong
-
-    # ------------------------------------------------------------------
-    # Device discovery (used in config flow)
-    # ------------------------------------------------------------------
+    async def _session_jwt(self, session: ClientSession, *, force: bool = False) -> str:
+        async with self._auth_lock:
+            if self._jwt and not force:
+                exp = _jwt_expiry(self._jwt)
+                if exp is not None and time.time() < exp - JWT_EXPIRY_BUFFER_SECONDS:
+                    return self._jwt
+            if not self._user_token:
+                raise RavBariachAuthError("no user token stored")
+            headers, _ = await self._post(
+                session,
+                API_REFRESH_ENDPOINT,
+                {
+                    "userToken": self._user_token,
+                    "application": 4,
+                    # The cloud answers 500 without this key and 403 without deviceInfo.
+                    "registrationToken": "",
+                    "deviceInfo": _device_info(self._device_id),
+                },
+                "token refresh",
+            )
+            jwt = _jwt_from_headers(headers)
+            if not jwt:
+                raise RavBariachConnectionError("token refresh: no session token in reply")
+            self._jwt = jwt
+            return jwt
 
     async def get_smart_locks(self, session: ClientSession) -> list[dict[str, Any]]:
-        """Return list of smart locks on this account.
-
-        Each entry: {"id": int, "name": str, "mac": str}
-        """
-        await self._ensure_auth(session)
-        headers = {**HEADERS_BASE, "authorization": f"Bearer {self._jwt}"}
-        async with session.post(
-            f"{API_BASE_URL}{API_SYNC_ENDPOINT}",
-            json={"userToken": self._user_token, "devices": []},
-            headers=headers,
-        ) as resp:
-            resp.raise_for_status()
-            result = await resp.json()
-
+        """Locks on the account, as {"id": int, "name": str, "mac": str}."""
+        jwt = await self._session_jwt(session)
+        _, body = await self._post(
+            session,
+            API_SYNC_ENDPOINT,
+            # An explicit empty list asks for the full device list rather than a delta.
+            {"userToken": self._user_token, "devices": []},
+            "device discovery",
+            jwt=jwt,
+        )
+        data = body.get("data")
+        entries = data.get("smartLocks") if isinstance(data, dict) else None
         locks = []
-        for lock in result.get("data", {}).get("smartLocks", []):
-            locks.append({
-                "id": lock["idSmartLock"],
-                "name": lock.get("name", f"Lock {lock['idSmartLock']}"),
-                "mac": lock.get("macId", ""),
-            })
+        for entry in entries if isinstance(entries, list) else []:
+            lock_id = entry.get("idSmartLock") if isinstance(entry, dict) else None
+            if not isinstance(lock_id, int) or isinstance(lock_id, bool):
+                continue
+            name = entry.get("name")
+            mac = entry.get("macId")
+            locks.append(
+                {
+                    "id": lock_id,
+                    "name": name if isinstance(name, str) and name else f"Lock {lock_id}",
+                    "mac": mac if isinstance(mac, str) else "",
+                }
+            )
         return locks
 
-    # ------------------------------------------------------------------
-    # Lock actions
-    # ------------------------------------------------------------------
+    async def lock(self, session: ClientSession) -> None:
+        await self._command(session, OPERATION_LOCK)
 
     async def unlock(self, session: ClientSession) -> None:
-        await self._lock_action(session, "OPEN")
+        await self._command(session, OPERATION_UNLOCK)
 
-    async def lock(self, session: ClientSession) -> None:
-        await self._lock_action(session, "CLOSE")
-
-    async def _lock_action(self, session: ClientSession, operation: str) -> None:
-        from homeassistant.exceptions import HomeAssistantError
-
-        await self._ensure_auth(session)
-        payload = {
-            "userToken": self._user_token,
-            "idSmartLock": self._lock_id,
-            "operation": operation,
-        }
-        headers = {**HEADERS_BASE, "authorization": f"Bearer {self._jwt}"}
-        async with session.post(
-            f"{API_BASE_URL}{API_LOCK_ENDPOINT}",
-            json=payload,
-            headers=headers,
-        ) as resp:
-            resp.raise_for_status()
-            result = await resp.json()
-
-        if result.get("status") != "success":
-            raise HomeAssistantError(
-                f"Lock {operation} failed: {result.get('message', 'unknown error')}"
-            )
-
-    # ------------------------------------------------------------------
-    # Status
-    # ------------------------------------------------------------------
+    async def _command(self, session: ClientSession, operation: str) -> None:
+        async with self._command_lock:
+            jwt = await self._session_jwt(session)
+            try:
+                _, body = await self._post(
+                    session,
+                    API_LOCK_ENDPOINT,
+                    {"userToken": self._user_token, "idSmartLock": self._lock_id, "operation": operation},
+                    "lock command",
+                    jwt=jwt,
+                )
+            except RavBariachAuthError:
+                # A door command is never replayed; the next call gets a fresh session.
+                self._jwt = None
+                raise
+            if body.get("status") != "success":
+                raise RavBariachConnectionError("lock command: not accepted by the cloud")
 
     async def get_status(self, session: ClientSession) -> dict[str, Any]:
-        """Return dict: {locked: bool|None, battery: int|None}"""
-        await self._ensure_auth(session)
-        payload = {
-            "userToken": self._user_token,
-            "idSmartLock": self._lock_id,
-        }
-        headers = {**HEADERS_BASE, "authorization": f"Bearer {self._jwt}"}
-        async with session.post(
-            f"{API_BASE_URL}{API_STATUS_ENDPOINT}",
-            json=payload,
-            headers=headers,
-        ) as resp:
-            if resp.status in (401, 403):
-                # Token rejected by server — force a full re-login and retry once.
-                # This handles the case where userToken was invalidated externally
-                # (e.g. another login session was opened from a different client).
-                _LOGGER.warning(
-                    "Rav-Bariach: get_status returned %s — token invalidated, forcing re-login",
-                    resp.status,
-                )
-                await self.full_login(session)
-                headers = {**HEADERS_BASE, "authorization": f"Bearer {self._jwt}"}
-                payload["userToken"] = self._user_token
-            else:
-                resp.raise_for_status()
-                result = await resp.json()
-                if result.get("status") != "success":
-                    raise ValueError(f"Status fetch failed: {result}")
-                raw = result.get("data", {})
-                raw_status = raw.get("status")
-                try:
-                    locked = int(raw_status) == 1
-                except (TypeError, ValueError):
-                    locked = None
-                return {
-                    "locked": locked,
-                    "battery": raw.get("batteryLevel"),
-                    "available": raw.get("isAvailable") == 1,
-                }
-
-        # Retry after re-login
-        async with session.post(
-            f"{API_BASE_URL}{API_STATUS_ENDPOINT}",
-            json=payload,
-            headers=headers,
-        ) as resp:
-            resp.raise_for_status()
-            result = await resp.json()
-
-        if result.get("status") != "success":
-            raise ValueError(f"Status fetch failed: {result}")
-
-        raw = result.get("data", {})
-        raw_status = raw.get("status")
+        """{"locked": bool | None, "battery": int | None, "available": bool}"""
+        payload = {"userToken": self._user_token, "idSmartLock": self._lock_id}
+        jwt = await self._session_jwt(session)
         try:
-            locked = int(raw_status) == 1
-        except (TypeError, ValueError):
-            locked = None
-
-        return {
-            "locked": locked,
-            "battery": raw.get("batteryLevel"),
-            "available": raw.get("isAvailable") == 1,
-        }
+            _, body = await self._post(session, API_STATUS_ENDPOINT, payload, "status", jwt=jwt)
+        except RavBariachAuthError:
+            # Reads are safe to repeat: the session token may simply have been revoked early.
+            jwt = await self._session_jwt(session, force=True)
+            _, body = await self._post(session, API_STATUS_ENDPOINT, payload, "status", jwt=jwt)
+        if body.get("status") != "success":
+            raise RavBariachConnectionError("status: not accepted by the cloud")
+        return parse_status(body.get("data"))

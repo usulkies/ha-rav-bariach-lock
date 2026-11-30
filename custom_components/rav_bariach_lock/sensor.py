@@ -106,9 +106,11 @@ class RavBariachLockStateSensor(CoordinatorEntity[RavBariachCoordinator], Sensor
 
     @property
     def available(self) -> bool:
+        # A reading cached by the cloud while the hub is offline is not the door's state.
         return (
             self.coordinator.last_update_success
             and self.coordinator.data is not None
+            and self.coordinator.data.get("available", False)
         )
 
 

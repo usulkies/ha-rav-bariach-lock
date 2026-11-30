@@ -1,8 +1,6 @@
 """Polling enable/disable switch for Rav-Bariach LockApp."""
 from __future__ import annotations
 
-from datetime import timedelta
-
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
@@ -46,29 +44,15 @@ class RavBariachPollingSwitch(CoordinatorEntity[RavBariachCoordinator], SwitchEn
 
     async def async_turn_on(self, **kwargs) -> None:
         minutes = self._entry.options.get(CONF_POLL_INTERVAL, POLL_INTERVAL_DEFAULT)
-        _set_coordinator_interval(self.coordinator, timedelta(minutes=int(minutes)))
         _save_options(self.hass, self._entry, polling_enabled=True, poll_interval=minutes)
-        self.async_write_ha_state()
 
     async def async_turn_off(self, **kwargs) -> None:
-        _set_coordinator_interval(self.coordinator, None)
         minutes = self._entry.options.get(CONF_POLL_INTERVAL, POLL_INTERVAL_DEFAULT)
         _save_options(self.hass, self._entry, polling_enabled=False, poll_interval=minutes)
-        self.async_write_ha_state()
-
-
-def _set_coordinator_interval(coordinator: RavBariachCoordinator, interval: timedelta | None) -> None:
-    """Update coordinator polling interval in-place without reloading."""
-    if coordinator._unsub_refresh:
-        coordinator._unsub_refresh()
-        coordinator._unsub_refresh = None
-    coordinator.update_interval = interval
-    if interval is not None:
-        coordinator._schedule_refresh()
 
 
 def _save_options(hass: HomeAssistant, entry: ConfigEntry, *, polling_enabled: bool, poll_interval: float) -> None:
-    """Persist polling settings to config entry options (survives restart)."""
+    """Persist polling settings; the entry reloads itself when its options change."""
     hass.config_entries.async_update_entry(
         entry,
         options={**entry.options, CONF_POLLING_ENABLED: polling_enabled, CONF_POLL_INTERVAL: poll_interval},

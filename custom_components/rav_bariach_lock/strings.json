@@ -2,23 +2,28 @@
   "options": {
     "step": {
       "init": {
-        "title": "Rav-Bariach — Polling Settings",
+        "title": "Rav-Bariach — Settings",
         "data": {
           "polling_enabled": "Enable status polling",
-          "poll_interval": "Polling interval (minutes)"
+          "poll_interval": "Polling interval (minutes)",
+          "unlock_code": "Unlock code"
         },
         "data_description": {
           "polling_enabled": "When disabled, the lock state is only updated after a lock/unlock command.",
-          "poll_interval": "How often to check the lock state (5–60 minutes)."
+          "poll_interval": "How often to check the lock state (5–60 minutes).",
+          "unlock_code": "4–8 digits that Home Assistant must be given before it unlocks the door. Leave empty for none; the unlock policy in unlock_policy.py decides what an empty code means."
         }
       }
+    },
+    "error": {
+      "invalid_unlock_code": "The unlock code must be 4 to 8 digits"
     }
   },
   "config": {
     "step": {
       "user": {
         "title": "Rav-Bariach LockApp — Sign In",
-        "description": "Enter your DESI / LockApp account credentials",
+        "description": "Sign in with the email and password of your LockApp account. The password is used once to sign in and is not saved.",
         "data": {
           "email": "Email address",
           "password": "Password"
@@ -33,7 +38,7 @@
       },
       "reauth_confirm": {
         "title": "Re-authenticate Rav-Bariach Lock",
-        "description": "Your password has changed. Enter the new password.",
+        "description": "The cloud no longer accepts the saved sign-in. Enter the account password to sign in again; it is not saved.",
         "data": {
           "password": "Password"
         }
@@ -43,7 +48,8 @@
       "cannot_connect": "Cannot connect to DESI cloud API",
       "invalid_auth": "Invalid email or password",
       "no_locks_found": "No smart locks found on this account",
-      "unknown": "Unexpected error"
+      "unknown": "Unexpected error",
+      "lock_not_found": "That lock is not on this account"
     },
     "abort": {
       "already_configured": "This lock is already configured",

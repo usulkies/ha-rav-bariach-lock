@@ -1,10 +1,13 @@
 {
   "domain": "rav_bariach_lock",
   "name": "Rav-Bariach LockApp",
-  "version": "1.2.3",
+  "version": "1.3.0",
   "config_flow": true,
-  "documentation": "https://github.com/roeidalm/ha-rav-bariach-lock",
-  "requirements": ["aiohttp"],
-  "codeowners": ["@roeidalm"],
-  "iot_class": "cloud_polling"
+  "documentation": "https://github.com/usulkies/ha-rav-bariach-lock",
+  "codeowners": [
+    "@usulkies"
+  ],
+  "iot_class": "cloud_polling",
+  "issue_tracker": "https://github.com/usulkies/ha-rav-bariach-lock/issues",
+  "integration_type": "device"
 }

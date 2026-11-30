@@ -1,0 +1,138 @@
+"""Behaviour of the cloud client that door safety and credential safety depend on."""
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+from aiohttp import web
+
+
+def _client(api_module, cloud, **kwargs):
+    kwargs.setdefault("device_id", "device-1")
+    kwargs.setdefault("user_token", "user-token-1")
+    kwargs.setdefault("lock_id", 7)
+    return api_module.RavBariachAPI(base_url=cloud.base_url, **kwargs)
+
+
+def test_status_is_locked_only_for_the_documented_value(api_module):
+    parse = api_module.parse_status
+    assert parse({"status": 1, "isAvailable": 1})["locked"] is True
+    assert parse({"status": 0, "isAvailable": 1})["locked"] is False
+    assert parse({"status": 2, "isAvailable": 1})["locked"] is None
+    assert parse({"isAvailable": 1})["locked"] is None
+    assert parse({"status": "garbage", "isAvailable": 1})["locked"] is None
+
+
+def test_battery_outside_percentage_range_is_unknown(api_module):
+    parse = api_module.parse_status
+    assert parse({"status": 1, "batteryLevel": 82})["battery"] == 82
+    assert parse({"status": 1, "batteryLevel": 250})["battery"] is None
+    assert parse({"status": 1, "batteryLevel": "full"})["battery"] is None
+
+
+async def test_login_yields_token_without_retaining_password(api_module, cloud, session):
+    api = _client(api_module, cloud, user_token=None, lock_id=None)
+
+    await api.login(session, "owner@example.com", "s3cret-pass")
+
+    assert api.user_token == "user-token-1"
+    assert "s3cret-pass" not in repr(vars(api))
+
+
+async def test_login_does_not_follow_redirects(api_module, cloud, session):
+    cloud.login_response = web.Response(status=307, headers={"Location": f"{cloud.origin}/elsewhere"})
+    api = _client(api_module, cloud, user_token=None, lock_id=None)
+
+    with pytest.raises(api_module.RavBariachConnectionError):
+        await api.login(session, "owner@example.com", "s3cret-pass")
+
+    assert cloud.hits.get("elsewhere", 0) == 0
+
+
+async def test_rejected_user_token_asks_for_reauth_without_password_login(api_module, cloud, session):
+    cloud.refresh_statuses = [403]
+    api = _client(api_module, cloud)
+
+    with pytest.raises(api_module.RavBariachAuthError):
+        await api.get_status(session)
+
+    assert cloud.hits.get("login", 0) == 0
+
+
+async def test_cloud_outage_during_refresh_is_not_an_auth_failure(api_module, cloud, session):
+    cloud.refresh_statuses = [500]
+    api = _client(api_module, cloud)
+
+    with pytest.raises(api_module.RavBariachConnectionError):
+        await api.get_status(session)
+
+
+async def test_status_read_is_retried_once_after_session_rejection(api_module, cloud, session):
+    cloud.status_responses = [(403, None)]
+    api = _client(api_module, cloud)
+
+    status = await api.get_status(session)
+
+    assert status == {"locked": True, "battery": 80, "available": True}
+    assert cloud.hits["status"] == 2
+    assert cloud.hits["refresh"] == 2
+
+
+async def test_rejected_command_is_never_replayed(api_module, cloud, session):
+    cloud.command_responses = [(403, None)]
+    api = _client(api_module, cloud)
+
+    with pytest.raises(api_module.RavBariachAuthError):
+        await api.unlock(session)
+
+    assert cloud.commands == ["OPEN"]
+
+
+async def test_commands_reach_the_cloud_in_the_order_they_were_issued(api_module, cloud, session):
+    cloud.hold_first_refresh = asyncio.Event()
+    api = _client(api_module, cloud)
+
+    unlock = asyncio.create_task(api.unlock(session))
+    await asyncio.sleep(0.05)
+    lock = asyncio.create_task(api.lock(session))
+    await asyncio.sleep(0.05)
+    cloud.hold_first_refresh.set()
+    await asyncio.gather(unlock, lock)
+
+    assert cloud.commands == ["OPEN", "CLOSE"]
+
+
+async def test_failed_command_error_does_not_echo_the_server_reply(api_module, cloud, session):
+    cloud.command_responses = [(200, {"status": "unsuccess", "message": "token=abc123 leaked", "data": ""})]
+    api = _client(api_module, cloud)
+
+    with pytest.raises(api_module.RavBariachError) as raised:
+        await api.lock(session)
+
+    assert "abc123" not in str(raised.value)
+
+
+async def test_failed_status_error_does_not_echo_the_server_reply(api_module, cloud, session):
+    cloud.status_responses = [(200, {"status": "unsuccess", "message": "owner@example.com", "data": ""})]
+    api = _client(api_module, cloud)
+
+    with pytest.raises(api_module.RavBariachConnectionError) as raised:
+        await api.get_status(session)
+
+    assert "owner@example.com" not in str(raised.value)
+
+
+async def test_stalled_request_fails_within_the_deadline(api_module, cloud, session):
+    cloud.status_delay = 2.0
+    api = _client(api_module, cloud, request_timeout=0.3)
+
+    with pytest.raises(api_module.RavBariachConnectionError):
+        await asyncio.wait_for(api.get_status(session), timeout=1.5)
+
+
+async def test_discovery_lists_locks_on_the_account(api_module, cloud, session):
+    api = _client(api_module, cloud, lock_id=None)
+
+    locks = await api.get_smart_locks(session)
+
+    assert locks == [{"id": 7, "name": "Front door", "mac": "AA:BB"}]

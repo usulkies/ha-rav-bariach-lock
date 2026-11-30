@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import uuid
 from typing import Any
 
@@ -16,79 +17,70 @@ from homeassistant.helpers.selector import (
     SelectOptionDict,
     SelectSelector,
     SelectSelectorConfig,
+    TextSelector,
+    TextSelectorConfig,
+    TextSelectorType,
 )
 
-from .api import RavBariachAPI, RavBariachAuthError
+from .api import RavBariachAPI, RavBariachAuthError, RavBariachError
 from .const import (
     CONF_DEVICE_ID,
     CONF_EMAIL,
     CONF_LOCK_ID,
-    CONF_PASSWORD,
     CONF_POLL_INTERVAL,
     CONF_POLLING_ENABLED,
+    CONF_UNLOCK_CODE,
     CONF_USER_TOKEN,
     DOMAIN,
     POLL_INTERVAL_DEFAULT,
     POLL_INTERVAL_MAX,
     POLL_INTERVAL_MIN,
     POLL_INTERVAL_STEP,
+    UNLOCK_CODE_PATTERN,
 )
 
 _LOGGER = logging.getLogger(__name__)
 
+_PASSWORD_FIELD = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD))
+
 STEP_CREDENTIALS_SCHEMA = vol.Schema(
     {
         vol.Required(CONF_EMAIL): str,
-        vol.Required(CONF_PASSWORD): str,
+        vol.Required("password"): _PASSWORD_FIELD,
     }
 )
 
-STEP_REAUTH_SCHEMA = vol.Schema(
-    {
-        vol.Required(CONF_PASSWORD): str,
-    }
-)
+STEP_REAUTH_SCHEMA = vol.Schema({vol.Required("password"): _PASSWORD_FIELD})
 
 
 class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
-    """Two-step setup: credentials → pick lock from discovered list."""
+    """Sign in, then pick a lock. The password is used for sign-in and not saved."""
 
     VERSION = 1
 
     def __init__(self) -> None:
         self._email: str = ""
-        self._password: str = ""
         self._device_id: str = ""
         self._api: RavBariachAPI | None = None
         self._discovered_locks: list[dict] = []
 
-    # ------------------------------------------------------------------
-    # Step 1: credentials
-    # ------------------------------------------------------------------
-
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
-    ) -> config_entries.FlowResult:
+    ) -> config_entries.ConfigFlowResult:
         errors: dict[str, str] = {}
 
         if user_input is not None:
-            self._email = user_input[CONF_EMAIL]
-            self._password = user_input[CONF_PASSWORD]
+            self._email = user_input[CONF_EMAIL].strip()
             self._device_id = str(uuid.uuid4())
-            self._api = RavBariachAPI(
-                email=self._email,
-                password=self._password,
-                lock_id=0,
-                device_id=self._device_id,
-            )
+            self._api = RavBariachAPI(device_id=self._device_id)
             session = async_get_clientsession(self.hass)
             try:
-                await self._api.full_login(session)
+                await self._api.login(session, self._email, user_input["password"])
                 self._discovered_locks = await self._api.get_smart_locks(session)
             except RavBariachAuthError:
                 errors["base"] = "invalid_auth"
-            except Exception:
-                _LOGGER.exception("Error during device discovery")
+            except RavBariachError as err:
+                _LOGGER.warning("Rav-Bariach: sign-in could not be completed (%s)", err)
                 errors["base"] = "cannot_connect"
             else:
                 if not self._discovered_locks:
@@ -102,94 +94,71 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             errors=errors,
         )
 
-    # ------------------------------------------------------------------
-    # Step 2: pick lock
-    # ------------------------------------------------------------------
-
     async def async_step_pick_lock(
         self, user_input: dict[str, Any] | None = None
-    ) -> config_entries.FlowResult:
+    ) -> config_entries.ConfigFlowResult:
+        errors: dict[str, str] = {}
+        known = {str(lock["id"]): lock for lock in self._discovered_locks}
+
         if user_input is not None:
-            lock_id = int(user_input[CONF_LOCK_ID])
-            lock_name = next(
-                (l["name"] for l in self._discovered_locks if l["id"] == lock_id),
-                f"Lock #{lock_id}",
-            )
-            await self.async_set_unique_id(f"rav_bariach_{lock_id}")
-            self._abort_if_unique_id_configured()
-            return self.async_create_entry(
-                title=f"Rav-Bariach {lock_name}",
-                data={
-                    CONF_EMAIL: self._email,
-                    CONF_PASSWORD: self._password,
-                    CONF_LOCK_ID: lock_id,
-                    CONF_DEVICE_ID: self._device_id,
-                    CONF_USER_TOKEN: self._api.user_token,
-                },
-            )
+            chosen = known.get(str(user_input[CONF_LOCK_ID]))
+            if chosen is None:
+                errors["base"] = "lock_not_found"
+            else:
+                await self.async_set_unique_id(f"rav_bariach_{chosen['id']}")
+                self._abort_if_unique_id_configured()
+                return self.async_create_entry(
+                    title=f"Rav-Bariach {chosen['name']}",
+                    data={
+                        CONF_EMAIL: self._email,
+                        CONF_LOCK_ID: chosen["id"],
+                        CONF_DEVICE_ID: self._device_id,
+                        CONF_USER_TOKEN: self._api.user_token,
+                    },
+                )
 
         options = [
             SelectOptionDict(
-                value=str(lock["id"]),
+                value=key,
                 label=f"{lock['name']} ({lock['mac']})" if lock["mac"] else lock["name"],
             )
-            for lock in self._discovered_locks
+            for key, lock in known.items()
         ]
-
         return self.async_show_form(
             step_id="pick_lock",
             data_schema=vol.Schema(
-                {
-                    vol.Required(CONF_LOCK_ID): SelectSelector(
-                        SelectSelectorConfig(options=options)
-                    )
-                }
+                {vol.Required(CONF_LOCK_ID): SelectSelector(SelectSelectorConfig(options=options))}
             ),
+            errors=errors,
         )
-
-    # ------------------------------------------------------------------
-    # Reauth
-    # ------------------------------------------------------------------
 
     async def async_step_reauth(
         self, entry_data: dict[str, Any]
-    ) -> config_entries.FlowResult:
-        self._reauth_entry = self.hass.config_entries.async_get_entry(
-            self.context["entry_id"]
-        )
+    ) -> config_entries.ConfigFlowResult:
         return await self.async_step_reauth_confirm()
 
     async def async_step_reauth_confirm(
         self, user_input: dict[str, Any] | None = None
-    ) -> config_entries.FlowResult:
+    ) -> config_entries.ConfigFlowResult:
         errors: dict[str, str] = {}
+        entry = self.hass.config_entries.async_get_entry(self.context["entry_id"])
 
         if user_input is not None:
-            entry = self._reauth_entry
-            api = RavBariachAPI(
-                email=entry.data[CONF_EMAIL],
-                password=user_input[CONF_PASSWORD],
-                lock_id=entry.data[CONF_LOCK_ID],
-                device_id=entry.data[CONF_DEVICE_ID],
-            )
+            api = RavBariachAPI(device_id=entry.data[CONF_DEVICE_ID])
             session = async_get_clientsession(self.hass)
             try:
-                await api.full_login(session)
+                await api.login(session, entry.data[CONF_EMAIL], user_input["password"])
             except RavBariachAuthError:
                 errors["base"] = "invalid_auth"
-            except Exception:
+            except RavBariachError as err:
+                _LOGGER.warning("Rav-Bariach: re-authentication could not be completed (%s)", err)
                 errors["base"] = "cannot_connect"
             else:
-                self.hass.config_entries.async_update_entry(
+                return self.async_update_reload_and_abort(
                     entry,
-                    data={
-                        **entry.data,
-                        CONF_PASSWORD: user_input[CONF_PASSWORD],
-                        CONF_USER_TOKEN: api.user_token,
-                    },
+                    data={**entry.data, CONF_USER_TOKEN: api.user_token},
+                    reason="reauth_successful",
                 )
-                await self.hass.config_entries.async_reload(entry.entry_id)
-                return self.async_abort(reason="reauth_successful")
 
         return self.async_show_form(
             step_id="reauth_confirm",
@@ -199,30 +168,43 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     @staticmethod
     def async_get_options_flow(config_entry: config_entries.ConfigEntry) -> config_entries.OptionsFlow:
-        return OptionsFlowHandler(config_entry)
+        return OptionsFlowHandler()
 
 
 class OptionsFlowHandler(config_entries.OptionsFlow):
-    """Options flow: polling toggle + interval slider."""
-
-    def __init__(self, config_entry: config_entries.ConfigEntry) -> None:
-        self._config_entry = config_entry
+    """Polling settings and the code Home Assistant must be given before unlocking."""
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
-    ) -> config_entries.FlowResult:
-        if user_input is not None:
-            return self.async_create_entry(title="", data=user_input)
+    ) -> config_entries.ConfigFlowResult:
+        errors: dict[str, str] = {}
+        current = self.config_entry.options
 
-        current_enabled = self._config_entry.options.get(CONF_POLLING_ENABLED, True)
-        current_interval = self._config_entry.options.get(CONF_POLL_INTERVAL, POLL_INTERVAL_DEFAULT)
+        if user_input is not None:
+            code = (user_input.get(CONF_UNLOCK_CODE) or "").strip()
+            if code and not re.fullmatch(UNLOCK_CODE_PATTERN, code):
+                errors[CONF_UNLOCK_CODE] = "invalid_unlock_code"
+            else:
+                return self.async_create_entry(
+                    title="",
+                    data={
+                        CONF_POLLING_ENABLED: user_input[CONF_POLLING_ENABLED],
+                        CONF_POLL_INTERVAL: user_input[CONF_POLL_INTERVAL],
+                        CONF_UNLOCK_CODE: code,
+                    },
+                )
 
         return self.async_show_form(
             step_id="init",
             data_schema=vol.Schema(
                 {
-                    vol.Required(CONF_POLLING_ENABLED, default=current_enabled): BooleanSelector(),
-                    vol.Required(CONF_POLL_INTERVAL, default=float(current_interval)): NumberSelector(
+                    vol.Required(
+                        CONF_POLLING_ENABLED, default=current.get(CONF_POLLING_ENABLED, True)
+                    ): BooleanSelector(),
+                    vol.Required(
+                        CONF_POLL_INTERVAL,
+                        default=float(current.get(CONF_POLL_INTERVAL, POLL_INTERVAL_DEFAULT)),
+                    ): NumberSelector(
                         NumberSelectorConfig(
                             min=POLL_INTERVAL_MIN,
                             max=POLL_INTERVAL_MAX,
@@ -231,6 +213,11 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
                             mode=NumberSelectorMode.SLIDER,
                         )
                     ),
+                    vol.Optional(
+                        CONF_UNLOCK_CODE,
+                        description={"suggested_value": current.get(CONF_UNLOCK_CODE, "")},
+                    ): _PASSWORD_FIELD,
                 }
             ),
+            errors=errors,
         )

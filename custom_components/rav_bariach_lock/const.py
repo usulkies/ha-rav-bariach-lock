@@ -14,6 +14,7 @@ API_STATUS_ENDPOINT = "v2/smart-lock/rav-bariach-lockapp/get-status"
 
 # Config entry keys
 CONF_EMAIL = "email"
+# Only read to strip it from entries made by versions that stored the password.
 CONF_PASSWORD = "password"
 CONF_LOCK_ID = "lock_id"
 CONF_DEVICE_ID = "device_id"
@@ -22,6 +23,8 @@ CONF_USER_TOKEN = "user_token"       # DESI long-lived token, stored in config e
 # Options keys
 CONF_POLLING_ENABLED = "polling_enabled"
 CONF_POLL_INTERVAL = "poll_interval"      # minutes
+CONF_UNLOCK_CODE = "unlock_code"
+UNLOCK_CODE_PATTERN = r"^\d{4,8}$"
 
 # Polling defaults
 POLL_INTERVAL_DEFAULT = 5      # minutes
@@ -31,6 +34,9 @@ POLL_INTERVAL_STEP = 5
 
 # JWT
 JWT_EXPIRY_BUFFER_SECONDS = 300   # Re-auth 5 min before JWT expiry
+
+# Whole-request deadline, so a stalled cloud call cannot hang a door command.
+REQUEST_TIMEOUT_SECONDS = 20
 
 # Lock state values (from API)
 LOCK_STATE_LOCKED = 1

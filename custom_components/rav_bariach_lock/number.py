@@ -1,8 +1,6 @@
 """Poll interval number entity for Rav-Bariach LockApp."""
 from __future__ import annotations
 
-from datetime import timedelta
-
 from homeassistant.components.number import NumberEntity, NumberMode
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
@@ -21,7 +19,7 @@ from .const import (
     POLL_INTERVAL_MIN,
     POLL_INTERVAL_STEP,
 )
-from .switch import _save_options, _set_coordinator_interval
+from .switch import _save_options
 
 
 async def async_setup_entry(
@@ -60,7 +58,4 @@ class RavBariachPollInterval(CoordinatorEntity[RavBariachCoordinator], NumberEnt
 
     async def async_set_native_value(self, value: float) -> None:
         polling_enabled = self._entry.options.get(CONF_POLLING_ENABLED, True)
-        # Only update the coordinator interval if polling is currently enabled
-        if polling_enabled and self.coordinator.update_interval is not None:
-            _set_coordinator_interval(self.coordinator, timedelta(minutes=int(value)))
         _save_options(self.hass, self._entry, polling_enabled=polling_enabled, poll_interval=value)

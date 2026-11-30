@@ -1,78 +1,86 @@
-# Rav-Bariach LockApp — Home Assistant Custom Component
+# Rav-Bariach LockApp — Home Assistant Custom Component (hardened fork)
 
-A Home Assistant custom component for controlling Rav-Bariach LockApp 2 WiFi smart locks via the DESI cloud API.
+A Home Assistant custom component for Rav-Bariach LockApp locks that are paired
+with a Rav-Bariach Wi-Fi bridge. It talks to the DESI cloud API that the LockApp
+mobile app itself uses.
 
-## Features
+This is a fork of [roeidalm/ha-rav-bariach-lock](https://github.com/roeidalm/ha-rav-bariach-lock)
+(MIT), reviewed and hardened for use on a front door. All credit for working
+out the API goes to the original author.
 
-- 🔒 Lock / unlock via Home Assistant
-- 🔋 Battery level sensor
-- 🔄 Automatic JWT refresh — no manual re-auth needed
-- 🔁 Polling on/off toggle — control directly from the device page
-- ⏱️ Configurable poll interval — slider 5–60 minutes (step 5)
-- ☁️ Auto-discovery — locks are fetched from your account, no Lock ID needed
-- ⚙️ Setup via UI config flow (no YAML)
+## Why this exists
 
-## Installation via HACS
-
-1. In HACS → **Integrations** → ⋮ → **Custom repositories**
-2. Add: `https://github.com/roeidalm/ha-rav-bariach-lock` → Category: **Integration**
-3. Install **Rav-Bariach LockApp**
-4. Restart Home Assistant
-5. Go to **Settings → Devices & Services → Add Integration** → search **Rav-Bariach LockApp**
-
-## Manual Installation
-
-1. Copy `custom_components/rav_bariach_lock/` into your HA `config/custom_components/`
-2. Restart Home Assistant
-3. Go to **Settings → Devices & Services → Add Integration** → search **Rav-Bariach LockApp**
-
-## Setup
-
-Two-step setup wizard:
-
-| Step | What happens |
-|------|-------------|
-| 1. Sign in | Enter your DESI / LockApp account email + password |
-| 2. Choose lock | Locks on your account are fetched automatically — pick from a dropdown |
-
-## Entities
-
-| Entity | Type | Description |
-|--------|------|-------------|
-| `lock.rav_bariach_X_lock` | Lock | Lock / unlock control with optimistic state |
-| `sensor.rav_bariach_X_battery` | Sensor | Battery level (%) |
-| `switch.rav_bariach_X_status_polling` | Switch | Enable / disable background polling |
-| `number.rav_bariach_X_poll_interval` | Number (slider) | Polling interval — 5 to 60 minutes |
-
-All entities appear on the device page. Changes to the polling switch and interval take effect immediately — no restart needed.
-
-## Authentication
-
-| Stage | Method |
-|-------|--------|
-| Initial setup | Email + password (once, via config flow) |
-| Normal operation | JWT refresh using stored `userToken` — no password |
-| Token rejected | Silent full re-login with stored credentials |
-| Credentials invalid | HA reauth prompt |
-
-JWT lifetime is ~40 minutes. The component refreshes it automatically before it expires. The `userToken` is long-lived and persisted across HA restarts.
-
-> **v1.2.2 fix:** If the `userToken` ever expires, the component performs a silent full re-login and immediately persists the new token — preventing repeated auth failures on subsequent polls.
-
-## Polling vs. Real-Time
-
-This integration uses **cloud polling** (REST API). The lock state is updated:
-- On the configured schedule (5–60 min, or disabled)
-- Immediately after a lock/unlock command (3-second confirmation refresh)
-
-For real-time push updates (physical lock/unlock events), MQTT support is planned for a future release.
-
-## Architecture
+Rav-Bariach's official integration returns no devices for older LockApp locks:
+the vendor's third-party API only lists newer lock models. The mobile API has
+no such limit, so this component uses it.
 
 ```
-Home Assistant  →  DESI Cloud API (desismart.io)  →  Hub (WiFi)  →  Rav-Bariach Lock (BLE)
+Home Assistant  →  DESI cloud (desismart.io)  →  Wi-Fi bridge  →  lock (BLE)
 ```
+
+## What it does
+
+- Lock entity with the state the cloud reports, plus battery and hub-online sensors
+- Lock from Home Assistant; unlock only if the unlock policy allows it (see below)
+- Cloud polling every 5–60 minutes, and a confirmation read after each command
+- Setup through the UI; no YAML
+
+## What changed from upstream
+
+| Area | Upstream | This fork |
+|------|----------|-----------|
+| Account password | Saved in the config entry and reused for silent re-login | Used once to sign in, never saved; a rejected token asks you to re-authenticate |
+| State after a command | Shown as locked/unlocked before the cloud answered, and kept on some failures | Shown as "locking"/"unlocking" until a fresh cloud reading arrives |
+| Command ordering | Two commands could reach the cloud out of order | One command at a time per lock |
+| Redirects | Followed, carrying the request body | Refused |
+| Errors | Could include the server's reply | Fixed text only |
+| Unknown or offline readings | Could be reported as "unlocked" | Reported as unknown / unavailable |
+| Unlock | Always allowed | Goes through `unlock_policy.py`; refused until you write the policy |
+| Timeouts | None of its own | 20 seconds per request |
+
+## Installation
+
+Install this fork by copying the reviewed code, not through HACS from another
+repository:
+
+1. Copy `custom_components/rav_bariach_lock/` into `config/custom_components/` of your Home Assistant.
+2. Restart Home Assistant.
+3. **Settings → Devices & Services → Add Integration → Rav-Bariach LockApp**.
+4. Sign in with the email and password of your LockApp account, then choose the lock.
+
+The account needs a password. If you normally sign in to the app with Google,
+set a password for the account first.
+
+## Unlock policy
+
+The cloud API asks for no code before unlocking, so anything that can call
+`lock.unlock` in Home Assistant could open the door. Every unlock therefore
+passes through `unlock_permitted()` in
+`custom_components/rav_bariach_lock/unlock_policy.py`. As shipped it refuses
+every unlock; locking is never restricted.
+
+An optional unlock code (4–8 digits) can be saved in the integration's options.
+When one is set, Home Assistant asks for it while the door is locked and passes
+it to the policy.
+
+## Security notes
+
+- The long-lived user token is stored in Home Assistant's config entry
+  (`.storage/core.config_entries`), like other integrations' tokens. Protect
+  your Home Assistant backups accordingly. The unlock code is stored there too.
+- This uses an unofficial API. The vendor can change or block it at any time.
+- State is polled, not pushed. A manual turn of the key shows up at the next poll.
+
+## Development
+
+```
+uv venv && uv pip install pytest pytest-asyncio aiohttp pytest-homeassistant-custom-component
+pytest
+```
+
+The tests run the cloud client against a local fake of the vendor API, and the
+integration inside a real Home Assistant core.
 
 ## License
 
-MIT
+MIT, as upstream.
