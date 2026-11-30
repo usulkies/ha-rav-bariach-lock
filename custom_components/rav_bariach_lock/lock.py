@@ -47,9 +47,9 @@ async def async_setup_entry(
 class RavBariachLock(CoordinatorEntity[RavBariachCoordinator], LockEntity):
     """The door lock.
 
-    The position shown is always the coordinator's last reading from the cloud.
-    A command only switches the entity to "locking"/"unlocking" until fresh
-    readings have been taken; it never decides the position itself.
+    The position shown is the cloud's reading, unless a command was accepted
+    after the lock info behind that reading was taken; then it is the command,
+    marked as assumed, until the cloud holds newer info.
     """
 
     _attr_has_entity_name = True
@@ -98,9 +98,11 @@ class RavBariachLock(CoordinatorEntity[RavBariachCoordinator], LockEntity):
 
     @property
     def is_locked(self) -> bool | None:
-        if self.coordinator.data is None:
-            return None
-        return self.coordinator.data.get("locked")
+        return self.coordinator.position[0]
+
+    @property
+    def assumed_state(self) -> bool:
+        return self.coordinator.position[1]
 
     @property
     def available(self) -> bool:
@@ -229,6 +231,7 @@ class RavBariachLock(CoordinatorEntity[RavBariachCoordinator], LockEntity):
         api = self.coordinator.api
         session = async_get_clientsession(self.hass)
         try:
+            info_mark = await self.coordinator.async_info_mark()
             if locking:
                 await api.lock(session)
             else:
@@ -245,6 +248,7 @@ class RavBariachLock(CoordinatorEntity[RavBariachCoordinator], LockEntity):
             # already have reached the door, so read it back either way.
             self._start_confirmation(turn, locking)
             raise
+        self.coordinator.async_note_command(locking, info_mark)
         self._start_confirmation(turn, locking)
 
     def _start_confirmation(self, turn: int, locking: bool) -> None:

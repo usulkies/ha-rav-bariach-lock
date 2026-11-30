@@ -25,6 +25,14 @@ def test_status_is_locked_only_for_the_documented_value(api_module):
     assert parse({"status": "garbage", "isAvailable": 1})["locked"] is None
 
 
+def test_lock_info_stamp_is_kept_only_when_it_is_a_positive_whole_number(api_module):
+    parse = api_module.parse_status
+    assert parse({"status": 1, "lastInfoDatetime": 1796034270295})["info_at"] == 1796034270295
+    for unusable in (None, "1796034270295", True, 0, -5, 1.5):
+        assert parse({"status": 1, "lastInfoDatetime": unusable})["info_at"] is None
+    assert parse({"status": 1})["info_at"] is None
+
+
 def test_battery_outside_percentage_range_is_unknown(api_module):
     parse = api_module.parse_status
     assert parse({"status": 1, "batteryLevel": 82})["battery"] == 82
@@ -75,7 +83,7 @@ async def test_status_read_is_retried_once_after_session_rejection(api_module, c
 
     status = await api.get_status(session)
 
-    assert status == {"locked": True, "battery": 80, "available": True}
+    assert status == {"locked": True, "battery": 80, "available": True, "info_at": None}
     assert cloud.hits["status"] == 2
     assert cloud.hits["refresh"] == 2
 

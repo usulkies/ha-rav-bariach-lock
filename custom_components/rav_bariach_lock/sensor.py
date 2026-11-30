@@ -70,10 +70,7 @@ class RavBariachBatterySensor(CoordinatorEntity[RavBariachCoordinator], SensorEn
 
 
 class RavBariachLockStateSensor(CoordinatorEntity[RavBariachCoordinator], SensorEntity):
-    """Sensor showing the current lock state: Locked or Unlocked.
-
-    Updated on every coordinator refresh (polling or manual).
-    """
+    """The same position the lock entity shows, as text: Locked or Unlocked."""
 
     _attr_has_entity_name = True
     _attr_name = "Lock State"
@@ -91,16 +88,14 @@ class RavBariachLockStateSensor(CoordinatorEntity[RavBariachCoordinator], Sensor
 
     @property
     def native_value(self) -> str | None:
-        if self.coordinator.data is None:
-            return None
-        locked = self.coordinator.data.get("locked")
+        locked = self.coordinator.position[0]
         if locked is None:
             return None
         return "Locked" if locked else "Unlocked"
 
     @property
     def icon(self) -> str:
-        if self.coordinator.data and self.coordinator.data.get("locked"):
+        if self.coordinator.position[0]:
             return "mdi:lock"
         return "mdi:lock-open"
 

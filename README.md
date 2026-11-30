@@ -39,11 +39,11 @@ and why this integration can too.
 | Sign-in, checked 30 Nov 2026 | Works | Fails: the cloud rejects its empty registration token | Works |
 | Account password | Not stored | Stored in Home Assistant | Used once, never stored |
 | State updates | Push | Polling | Polling |
-| State after a command | — | Assumed, even after some failures | "Locking…" while it reads the door back, then whatever the cloud reports |
+| State after a command | — | Assumed, even after some failures | "Locking…" while it reads the door back; then the cloud's reading if it is newer than the command, otherwise the command, marked as assumed |
 | Who can unlock | Anyone, with the security code | Anyone, no code | Only calls made by Home Assistant users you choose; optional code |
 | Host without IPv6 | — | Connection can fail | Retries once over IPv4 |
 | Two commands at once | — | Could reach the cloud out of order | One at a time, in order; an unlock that a newer command overtook, or any command that cannot start in time, is dropped rather than sent late |
-| Tests | None | None | More than 80, half of them inside a real Home Assistant core |
+| Tests | None | None | More than 120, over half of them inside a real Home Assistant core |
 
 ## Requirements
 
@@ -155,6 +155,32 @@ the lock entity: Home Assistant would then add it to every call.
   [Use a second account](#use-a-second-account).
 - **Unlock is refused.** Nobody is on the unlock list until you add them, the
   call did not come from a listed user, or a code is required and was not given.
+- **The lock shows the wrong position.** See
+  [How much to trust the position](#how-much-to-trust-the-position). Sending
+  the command you want again is always allowed, whatever is shown.
+
+## How much to trust the position
+
+Some locks, older LockApp models among them, are driven by the Wi-Fi bridge
+over a one-way radio link. The bridge can tell such a lock to move; it cannot
+ask whether it did. For these locks:
+
+- The cloud only learns the real position when the LockApp app reads the
+  lock's info. Between those moments it keeps repeating the last one, however
+  old, and a command sent since does not change it.
+- After a command the cloud accepted, this integration therefore shows the
+  commanded position and marks it as **assumed** (the entity has
+  `assumed_state: true`). It means "the bridge was told to do this", not "the
+  bolt moved". The cloud's reading takes over again as soon as it holds lock
+  info newer than the command.
+- A turn of the key or the thumb-turn is not seen at all until the app next
+  reads the lock.
+- The last command is kept across restarts, in
+  `.storage/rav_bariach_lock.<entry id>`.
+
+Do not build anything that depends on the door being locked on this state
+alone. An automation that locks the door on a schedule is fine: it sends the
+command whatever the state says.
 
 ## Security notes
 
@@ -169,12 +195,11 @@ the lock entity: Home Assistant would then add it to every call.
   your Home Assistant can change who may unlock. Secure Home Assistant itself.
 - **Truthfulness over convenience.** After a command the entity shows
   "locking"/"unlocking" while it reads the door back: usually well under half
-  a minute, longer if the cloud is slow to answer. It then shows whatever the
-  cloud last reported, which is the old
-  position if the door never moved, and "unavailable" if the readings failed.
-  A command that Home Assistant accepted is not proof that the door moved:
-  check the state. State is polled, so a manual turn of the key shows up at the
-  next poll.
+  a minute, longer if the cloud is slow to answer. It then shows the cloud's
+  reading when that is newer than the command, the command marked as assumed
+  when it is not, and "unavailable" if the readings failed. A command the
+  cloud accepted is not proof that the door moved. See
+  [How much to trust the position](#how-much-to-trust-the-position).
 - **A lying cloud.** The door's position comes from the vendor's cloud. A
   compromised cloud could report "locked" for an open door. It cannot make
   this integration send an unlock.

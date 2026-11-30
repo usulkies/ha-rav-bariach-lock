@@ -145,7 +145,17 @@ def parse_status(raw: Any) -> dict[str, Any]:
     if isinstance(level, int) and not isinstance(level, bool) and 0 <= level <= 100:
         battery = level
 
-    return {"locked": locked, "battery": battery, "available": raw.get("isAvailable") == 1}
+    info_at: int | None = None
+    stamp = raw.get("lastInfoDatetime")
+    if isinstance(stamp, int) and not isinstance(stamp, bool) and stamp > 0:
+        info_at = stamp
+
+    return {
+        "locked": locked,
+        "battery": battery,
+        "available": raw.get("isAvailable") == 1,
+        "info_at": info_at,
+    }
 
 
 class RavBariachAPI:
@@ -420,7 +430,7 @@ class RavBariachAPI:
             self._command_lock.release()
 
     async def get_status(self, session: ClientSession) -> dict[str, Any]:
-        """{"locked": bool | None, "battery": int | None, "available": bool}"""
+        """{"locked": bool | None, "battery": int | None, "available": bool, "info_at": int | None}"""
         payload = {"userToken": self._user_token, "idSmartLock": self._lock_id}
         jwt = await self._session_jwt(session)
         try:

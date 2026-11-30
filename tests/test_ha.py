@@ -25,7 +25,7 @@ ENTRY_DATA = {
 
 
 @pytest.fixture(autouse=True)
-def _home_assistant(socket_enabled, enable_custom_integrations):
+def _home_assistant(socket_enabled, enable_custom_integrations, hass_storage):
     yield
 
 
@@ -194,7 +194,8 @@ async def test_overlapping_lock_calls_are_confirmed_once_by_the_latest(hass, wir
     await _settle(hass)
 
     assert wired.commands == ["CLOSE", "CLOSE"]
-    assert wired.hits["status"] - reads_before == 1
+    # One read ahead of each command, then a single confirmation.
+    assert wired.hits["status"] - reads_before == 3
     assert hass.states.get(entity_id).state == "locked"
 
 
@@ -220,7 +221,7 @@ async def test_cancelled_lock_call_still_reads_the_door_back(hass, wired):
 async def test_failed_reads_after_a_command_show_unavailable_not_an_old_reading(hass, wired):
     await _setup(hass)
     entity_id = _lock_entity_id(hass)
-    wired.status_responses = [(500, None), (500, None)]
+    wired.status_responses = [(500, None), (500, None), (500, None)]
 
     await hass.services.async_call("lock", "lock", {"entity_id": entity_id}, blocking=True)
     await _settle(hass)
