@@ -591,11 +591,13 @@ async def test_a_command_cancelled_before_the_ipv4_attempt_is_not_reported_as_po
 ):
     seen = []
     asked = []
+    second_guard_running = asyncio.Event()
 
-    async def slow_the_second_time() -> bool:
+    async def held_the_second_time() -> bool:
         asked.append(None)
         if len(asked) == 2:
-            await asyncio.sleep(0.5)
+            second_guard_running.set()
+            await asyncio.Event().wait()
         return True
 
     async with _session(closed_port=True) as unreachable, _session() as ipv4:
@@ -608,9 +610,9 @@ async def test_a_command_cancelled_before_the_ipv4_attempt_is_not_reported_as_po
         )
         api._jwt = conftest_jwt()
         call = asyncio.create_task(
-            api.unlock(unreachable, slow_the_second_time, unsure=lambda: seen.append("unsure"))
+            api.unlock(unreachable, held_the_second_time, unsure=lambda: seen.append("unsure"))
         )
-        await asyncio.sleep(0.2)
+        await asyncio.wait_for(second_guard_running.wait(), 5)
 
         call.cancel()
         with pytest.raises(asyncio.CancelledError):
