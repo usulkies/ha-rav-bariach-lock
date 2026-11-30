@@ -786,16 +786,22 @@ async def test_lock_requested_during_the_final_account_lookup_still_cancels_the_
     api = hass.data[DOMAIN][entry.entry_id]["coordinator"].api
     api._command_admission_timeout = 0.05
     real_lookup = hass.auth.async_get_user
-    lookups = 0
+    real_unlock = api.unlock
+    sending = {"now": False}
 
-    async def slow_second_lookup(user_id):
-        nonlocal lookups
-        lookups += 1
-        if lookups == 2:
+    async def marking_unlock(session, guard=None):
+        sending["now"] = True
+        return await real_unlock(session, guard)
+
+    async def lookup_slow_while_sending(user_id):
+        # Only the lookup made by the last-moment check, inside the send, is slowed.
+        if sending["now"]:
+            sending["now"] = False
             await asyncio.sleep(0.3)
         return await real_lookup(user_id)
 
-    monkeypatch.setattr(hass.auth, "async_get_user", slow_second_lookup)
+    monkeypatch.setattr(api, "unlock", marking_unlock)
+    monkeypatch.setattr(hass.auth, "async_get_user", lookup_slow_while_sending)
 
     unlock_call = hass.async_create_task(_unlock(hass, entity_id, owner))
     await asyncio.sleep(0.1)
