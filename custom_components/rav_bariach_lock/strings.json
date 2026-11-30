@@ -48,7 +48,7 @@
     },
     "error": {
       "cannot_connect": "Cannot connect to DESI cloud API",
-      "invalid_auth": "Invalid email or password",
+      "invalid_auth": "The cloud did not accept this sign-in. Check the email and password; an account that only signs in with Google needs a password set first.",
       "no_locks_found": "No smart locks found on this account",
       "unknown": "Unexpected error",
       "lock_not_found": "That lock is not on this account"

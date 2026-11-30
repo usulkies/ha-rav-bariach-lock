@@ -218,3 +218,10 @@ async def test_a_shorter_rate_limit_does_not_cut_an_active_longer_one(api_module
     await asyncio.gather(api.get_status(session), api.get_status(session), return_exceptions=True)
 
     assert api._rate_limited_until - time.monotonic() > 100
+
+
+async def test_wrong_password_is_reported_as_rejected_credentials(api_module, cloud, session):
+    api = _client(api_module, cloud, user_token=None, lock_id=None)
+
+    with pytest.raises(api_module.RavBariachAuthError):
+        await api.login(session, "owner@example.com", "wrong-pass")

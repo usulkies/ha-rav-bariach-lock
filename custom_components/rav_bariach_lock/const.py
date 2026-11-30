@@ -6,6 +6,9 @@ DOMAIN = "rav_bariach_lock"
 # It is not a user secret; it identifies the white-label app to the DESI backend.
 API_BASE_URL = "https://desismart.io/api/mobile/"
 API_COM_TOKEN = "rb4ab7c2-d9e5-419d-8ef3-32728e01b940"
+# Sign-in is refused with HTTP 400 when the push-registration field is empty.
+# This client receives no pushes, so it sends a fixed placeholder.
+API_REGISTRATION_TOKEN = "home-assistant"
 API_LOGIN_ENDPOINT = "v5/login"
 API_REFRESH_ENDPOINT = "v4/login/user-token"
 API_SYNC_ENDPOINT = "v9/devices/sync"      # returns full device list for account

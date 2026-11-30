@@ -69,6 +69,16 @@ class FakeCloud:
         self._count("login")
         if self.login_response is not None:
             return self.login_response
+        payload = await request.json()
+        # As the real cloud does: both of these come back as HTTP 400.
+        if not payload.get("registrationToken"):
+            return web.json_response(
+                {"status": "unsuccess", "message": "Registration token is invalid.", "data": ""}, status=400
+            )
+        if payload.get("password") == "wrong-pass":
+            return web.json_response(
+                {"status": "unsuccess", "message": "Invalid username or password.", "data": ""}, status=400
+            )
         return web.json_response(
             {"status": "success", "message": "", "data": {"userToken": "user-token-1"}},
             headers={"authorization": f"Bearer {make_jwt()}"},

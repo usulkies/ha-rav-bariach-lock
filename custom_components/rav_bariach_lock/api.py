@@ -21,6 +21,7 @@ from .const import (
     API_LOCK_ENDPOINT,
     API_LOGIN_ENDPOINT,
     API_REFRESH_ENDPOINT,
+    API_REGISTRATION_TOKEN,
     API_STATUS_ENDPOINT,
     API_SYNC_ENDPOINT,
     JWT_EXPIRY_BUFFER_SECONDS,
@@ -168,6 +169,7 @@ class RavBariachAPI:
         operation: str,
         *,
         jwt: str | None = None,
+        rejection_statuses: tuple[int, ...] = (401, 403),
     ) -> tuple[Any, dict]:
         if time.monotonic() < self._rate_limited_until:
             raise RavBariachConnectionError(f"{operation}: waiting out the cloud's rate limit")
@@ -183,7 +185,7 @@ class RavBariachAPI:
                 allow_redirects=False,
                 timeout=self._timeout,
             ) as resp:
-                if resp.status in (401, 403):
+                if resp.status in rejection_statuses:
                     raise RavBariachAuthError(f"{operation}: rejected by the cloud")
                 if resp.status == 429:
                     # Never shortened: an overlapping reply may ask for less time.
@@ -211,10 +213,12 @@ class RavBariachAPI:
                 "password": password,
                 "userToken": "",
                 "application": 4,
-                "registrationToken": "",
+                "registrationToken": API_REGISTRATION_TOKEN,
                 "deviceInfo": _device_info(self._device_id),
             },
             "login",
+            # The cloud answers a wrong email or password with HTTP 400.
+            rejection_statuses=(400, 401, 403),
         )
         data = body.get("data")
         user_token = data.get("userToken") if isinstance(data, dict) else None
