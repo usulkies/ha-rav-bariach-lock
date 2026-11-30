@@ -444,6 +444,8 @@ class RavBariachAPI:
 
             async def check_guard() -> None:
                 nonlocal may_have_left
+                # Each attempt starts over: an earlier one that never connected sent nothing.
+                may_have_left = False
                 if guard is not None and not await guard():
                     raise RavBariachError("lock command: no longer permitted")
                 may_have_left = True

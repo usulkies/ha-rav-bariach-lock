@@ -584,3 +584,38 @@ async def test_a_command_cancelled_before_it_is_sent_is_not_reported_as_possibly
 
     assert seen == []
     assert cloud.commands == []
+
+
+async def test_a_command_cancelled_before_the_ipv4_attempt_is_not_reported_as_possibly_delivered(
+    api_module, cloud
+):
+    seen = []
+    asked = []
+
+    async def slow_the_second_time() -> bool:
+        asked.append(None)
+        if len(asked) == 2:
+            await asyncio.sleep(0.5)
+        return True
+
+    async with _session(closed_port=True) as unreachable, _session() as ipv4:
+        api = api_module.RavBariachAPI(
+            device_id="device-1",
+            user_token="user-token-1",
+            lock_id=7,
+            base_url=_named(cloud),
+            ipv4_session=lambda: ipv4,
+        )
+        api._jwt = conftest_jwt()
+        call = asyncio.create_task(
+            api.unlock(unreachable, slow_the_second_time, unsure=lambda: seen.append("unsure"))
+        )
+        await asyncio.sleep(0.2)
+
+        call.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+
+    assert len(asked) == 2
+    assert seen == []
+    assert cloud.commands == []

@@ -149,7 +149,12 @@ class RavBariachCoordinator(DataUpdateCoordinator):
             self._fire_if_changed(old.get("locked"), new.get("locked"), source)
             return
         baseline = self._event_baseline
-        if baseline is not None and baseline[0] == known.high and known.high_locked is None:
+        if (
+            baseline is not None
+            and new.get("info_at") == baseline[0]
+            and new.get("locked") != baseline[1]
+        ):
+            # The baseline's own info, now reported with another position.
             self._event_baseline = baseline = None
         if (
             not new.get("available")

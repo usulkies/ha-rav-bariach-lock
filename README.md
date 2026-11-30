@@ -199,7 +199,8 @@ ask whether it did. For these locks:
 - What is remembered is kept across restarts, in
   `.storage/rav_bariach_lock.<entry id>`: the direction of the last accepted
   command, the position last read from the cloud and the cloud's info stamps,
-  nothing else. It is deleted with the integration.
+  nothing else. It is deleted with the integration. Saving is best effort: if
+  a write fails, a restart brings back what was last saved successfully.
 - With an unlock code set, the card asks for it unless the position shown is
   "unlocked". If the card shows "unlocked" but the door is in fact locked,
   press Lock first; the card will then ask for the code.

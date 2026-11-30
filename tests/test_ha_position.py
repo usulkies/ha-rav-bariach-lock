@@ -460,3 +460,18 @@ async def test_newer_info_read_while_the_hub_is_offline_is_announced_once_it_is_
     wired.default_status = {**STALE_UNLOCKED, "lastInfoDatetime": 2000}
     await coordinator.async_refresh()
     assert coordinator.last_action["locked"] is False
+
+
+async def test_a_baseline_disputed_after_an_offline_reading_is_not_used_for_a_door_event(hass, wired):
+    entry, _, _ = await _setup_with_owner(hass, wired, STALE_LOCKED)
+    coordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
+
+    for status in (
+        {**STALE_LOCKED, "lastInfoDatetime": 2000, "isAvailable": 0},
+        dict(STALE_UNLOCKED),
+        {**STALE_UNLOCKED, "lastInfoDatetime": 3000},
+    ):
+        wired.default_status = status
+        await coordinator.async_refresh()
+
+    assert coordinator.last_action is None
