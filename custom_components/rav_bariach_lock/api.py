@@ -189,6 +189,7 @@ class RavBariachAPI:
                 json=payload,
                 headers=headers,
                 allow_redirects=False,
+                auto_decompress=False,
                 timeout=self._timeout,
             ) as resp:
                 if resp.status in rejection_statuses:

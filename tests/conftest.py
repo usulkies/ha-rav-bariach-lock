@@ -52,6 +52,7 @@ class FakeCloud:
         self.status_responses: list[tuple[int, dict | None]] = []
         self.command_responses: list[tuple[int, dict | None]] = []
         self.hold_first_refresh: asyncio.Event | None = None
+        self.hold_refresh: asyncio.Event | None = None
         self.status_delay = 0.0
         self.command_delay = 0.0
         self.status_in_flight = 0
@@ -92,6 +93,8 @@ class FakeCloud:
         nth = self._count("refresh")
         if nth == 1 and self.hold_first_refresh is not None:
             await self.hold_first_refresh.wait()
+        if self.hold_refresh is not None:
+            await self.hold_refresh.wait()
         status = self.refresh_statuses.pop(0) if self.refresh_statuses else 200
         if status != 200:
             return web.json_response({"status": "unsuccess", "message": "nope", "data": ""}, status=status)

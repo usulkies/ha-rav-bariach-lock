@@ -22,10 +22,6 @@ from .unlock_policy import unlock_permitted
 
 _LOGGER = logging.getLogger(__name__)
 
-# Home Assistant hands the caller's context to the entity immediately before
-# running a lock service. Anything older than this was meant for another call.
-CALLER_FRESHNESS_SECONDS = 0.25
-
 # Wrong unlock codes in a row before code entry is refused for a while.
 CODE_MAX_FAILURES = 5
 CODE_LOCKOUT_SECONDS = 300
@@ -75,7 +71,7 @@ class RavBariachLock(CoordinatorEntity[RavBariachCoordinator], LockEntity):
         self._arrivals = 0
         self._owner = 0
         self._confirm_task: asyncio.Task | None = None
-        self._caller: tuple[str | None, float] | None = None
+        self._caller: tuple | None = None
         self._removed = False
         self._code_check = asyncio.Lock()
 
@@ -103,7 +99,15 @@ class RavBariachLock(CoordinatorEntity[RavBariachCoordinator], LockEntity):
 
     def async_set_context(self, context) -> None:
         super().async_set_context(context)
-        self._caller = (context.user_id, self.hass.loop.time())
+        # Home Assistant sets the context and then starts the service method
+        # in the same step, so the caller is offered for that step only.
+        offer = (context.user_id, object())
+        self._caller = offer
+        self.hass.loop.call_soon(self._withdraw_caller, offer)
+
+    def _withdraw_caller(self, offer: tuple) -> None:
+        if self._caller is offer:
+            self._caller = None
 
     def _take_caller(self) -> str | None:
         """The user behind the service call now starting, used once.
@@ -111,13 +115,8 @@ class RavBariachLock(CoordinatorEntity[RavBariachCoordinator], LockEntity):
         Home Assistant's own copy of the context lingers on the entity, so a
         bare call to `async_unlock` could otherwise inherit an earlier caller.
         """
-        caller, self._caller = self._caller, None
-        if caller is None:
-            return None
-        user_id, set_at = caller
-        if self.hass.loop.time() - set_at > CALLER_FRESHNESS_SECONDS:
-            return None
-        return user_id
+        offer, self._caller = self._caller, None
+        return offer[0] if offer is not None else None
 
     async def _user_may_unlock(self, user_id: str | None) -> bool:
         if user_id is None or self._removed:
@@ -179,12 +178,20 @@ class RavBariachLock(CoordinatorEntity[RavBariachCoordinator], LockEntity):
         if seen != self._arrivals:
             raise HomeAssistantError("Unlock dropped: a newer command was issued meanwhile")
 
-        async def still_allowed() -> bool:
-            # Asked again just before sending: the account, the list and the
-            # code requirement may all have changed while this waited.
-            return self._code_verifier == verifier and await self._user_may_unlock(caller)
+        turn = self._arrive()
 
-        await self._send(self._arrive(), locking=False, guard=still_allowed)
+        async def still_allowed() -> bool:
+            # Asked again just before sending. Any command requested since,
+            # even one that then failed, means this unlock is no longer the
+            # owner's latest wish; and the account, the list and the code
+            # requirement may all have changed while it waited.
+            return (
+                turn == self._arrivals
+                and self._code_verifier == verifier
+                and await self._user_may_unlock(caller)
+            )
+
+        await self._send(turn, locking=False, guard=still_allowed)
 
     def _arrive(self) -> int:
         self._arrivals += 1

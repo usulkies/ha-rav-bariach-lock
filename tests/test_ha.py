@@ -741,3 +741,37 @@ async def test_unexpected_failure_while_sending_does_not_leave_the_entity_lockin
     await _settle(hass)
 
     assert hass.states.get(entity_id).state == "locked"
+
+
+async def test_a_context_set_for_something_else_cannot_authorise_a_bare_unlock(hass, wired):
+    owner = await _owner(hass)
+    await _setup(hass, options={"unlock_users": [owner.id]})
+    entity = _entity(hass)
+
+    entity.async_set_context(Context(user_id=owner.id))
+    await asyncio.sleep(0)
+    with pytest.raises(HomeAssistantError):
+        await entity.async_unlock()
+
+    assert wired.commands == []
+
+
+async def test_unlock_still_signing_in_is_dropped_when_a_lock_is_requested_meanwhile(hass, wired):
+    owner = await _owner(hass)
+    entry = await _setup(hass, options={"unlock_users": [owner.id]})
+    entity_id = _lock_entity_id(hass)
+    api = hass.data[DOMAIN][entry.entry_id]["coordinator"].api
+    api._jwt = None
+    api._command_admission_timeout = 0.1
+    wired.hold_refresh = asyncio.Event()
+
+    unlock_call = hass.async_create_task(_unlock(hass, entity_id, owner))
+    await asyncio.sleep(0.05)
+    with pytest.raises(HomeAssistantError):
+        await hass.services.async_call("lock", "lock", {"entity_id": entity_id}, blocking=True)
+    wired.hold_refresh.set()
+    with pytest.raises(HomeAssistantError):
+        await unlock_call
+    await _settle(hass)
+
+    assert wired.commands == []
