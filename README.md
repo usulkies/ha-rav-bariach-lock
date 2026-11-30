@@ -1,81 +1,130 @@
-# Rav-Bariach LockApp — Home Assistant Custom Component (hardened fork)
+# Rav-Bariach LockApp for Home Assistant (hardened fork)
 
-A Home Assistant custom component for Rav-Bariach LockApp locks that are paired
-with a Rav-Bariach Wi-Fi bridge. It talks to the DESI cloud API that the LockApp
-mobile app itself uses.
-
-This is a fork of [roeidalm/ha-rav-bariach-lock](https://github.com/roeidalm/ha-rav-bariach-lock)
-(MIT), reviewed and hardened for use on a front door. All credit for working
-out the API goes to the original author.
-
-## Why this exists
-
-Rav-Bariach's official integration returns no devices for older LockApp locks:
-the vendor's third-party API only lists newer lock models. The mobile API has
-no such limit, so this component uses it.
+A Home Assistant custom integration for Rav-Bariach LockApp door locks that are
+paired with a Rav-Bariach Wi-Fi bridge. It talks to the same DESI cloud API that
+the LockApp mobile app uses.
 
 ```
 Home Assistant  →  DESI cloud (desismart.io)  →  Wi-Fi bridge  →  lock (BLE)
 ```
 
-## What it does
+This is a fork of [roeidalm/ha-rav-bariach-lock](https://github.com/roeidalm/ha-rav-bariach-lock)
+(MIT). The original author worked out the API; this fork was security-reviewed
+and reworked for use on a front door.
 
-- Lock entity with the state the cloud reports, plus battery and hub-online sensors
-- Lock from Home Assistant; unlock only if the unlock policy allows it (see below)
-- Cloud polling every 5–60 minutes, and a confirmation read after each command
-- Setup through the UI; no YAML
+> **Unofficial.** Not affiliated with or endorsed by Rav-Bariach or DESI. It
+> uses an undocumented API that the vendor can change or block at any time, and
+> it comes with no warranty. You are putting software between the internet and
+> your front door: read the [security notes](#security-notes) first.
 
-## What changed from upstream
+## Do you need this?
 
-| Area | Upstream | This fork |
-|------|----------|-----------|
-| Account password | Saved in the config entry and reused for silent re-login | Used once to sign in, never saved; a rejected token asks you to re-authenticate |
-| State after a command | Shown as locked/unlocked before the cloud answered, and kept on some failures | Shown as "locking"/"unlocking" until a fresh cloud reading arrives |
-| Command ordering | Two commands could reach the cloud out of order | One command at a time per lock |
-| Redirects | Followed, carrying the request body | Refused |
-| Errors | Could include the server's reply | Fixed text only |
-| Unknown or offline readings | Could be reported as "unlocked" | Reported as unknown / unavailable |
-| Unlock | Always allowed | Goes through `unlock_policy.py`; refused until you write the policy |
-| Timeouts | None of its own | 20 seconds per request; a command that cannot start in time is dropped, not sent late |
-| Rate limiting | Ignored | Backs off for the time the cloud asks |
+Rav-Bariach publishes an
+[official integration](https://github.com/Rav-Bariach-Locks/rav-bariach-home-assistant).
+Use it if it lists your lock.
+
+For older LockApp locks it signs in successfully and then shows no devices. The
+vendor's third-party API only returns newer lock models; the maintainers of the
+[DESI integration it is based on](https://github.com/Desi-Smart-RD/desi-home-assistant)
+list the supported models and confirm that older series are left out. The mobile
+API has no such limit, which is why the app can still lock such a door remotely,
+and why this integration can too.
+
+## How the three compare
+
+| | Official integration | Upstream (roeidalm) | This fork |
+|---|---|---|---|
+| Older LockApp locks | Not listed | Yes | Yes |
+| Sign-in | OAuth page, security code | Email + password | Email + password |
+| Works today | Yes | Sign-in fails: the cloud now rejects its empty registration token | Yes |
+| Account password | Not stored | Stored in Home Assistant | Used once, never stored |
+| State updates | Push | Polling | Polling |
+| State after a command | — | Assumed, even after some failures | "Locking…" until the cloud confirms |
+| Who can unlock | Anyone, with the security code | Anyone, no code | Only Home Assistant users you choose; never automations; optional code |
+| Two commands at once | — | Could reach the cloud out of order | Sent one at a time, in order |
+| Tests | None | None | 63, including inside a real Home Assistant core |
+
+## Requirements
+
+- A LockApp lock paired with a Wi-Fi bridge that is online. If the app cannot
+  lock the door remotely, neither can this.
+- A LockApp account that has a **password**. If you sign in to the app with
+  Google, set a password in the app first (Profile → Change password).
+- Home Assistant 2024.12 or newer.
 
 ## Installation
 
-Install this fork by copying the reviewed code, not through HACS from another
-repository:
+Install a tagged release by copying it, so the code on your Home Assistant is
+exactly the code you chose:
 
-1. Copy `custom_components/rav_bariach_lock/` into `config/custom_components/` of your Home Assistant.
-2. Restart Home Assistant.
-3. **Settings → Devices & Services → Add Integration → Rav-Bariach LockApp**.
-4. Sign in with the email and password of your LockApp account, then choose the lock.
+1. Download a [release](https://github.com/usulkies/ha-rav-bariach-lock/releases).
+2. Copy `custom_components/rav_bariach_lock/` into `config/custom_components/`.
+3. Restart Home Assistant.
 
-The account needs a password. If you normally sign in to the app with Google,
-set a password for the account first.
+It can also be added to HACS as a custom repository. If you do, turn off
+automatic updates for it and read the changes before each update.
 
-## Unlock policy
+## Setup
 
-The cloud API asks for no code before unlocking, so anything that can call
-`lock.unlock` in Home Assistant could open the door. Every unlock therefore
-passes through `unlock_permitted()` in
-`custom_components/rav_bariach_lock/unlock_policy.py`. As shipped it refuses
-every unlock; locking is never restricted.
+1. **Settings → Devices & Services → Add Integration → Rav-Bariach LockApp**.
+2. Sign in with the email and password of your LockApp account.
+3. Choose the lock.
 
-An optional unlock code (4–8 digits) can be saved in the integration's options.
-Supply it as `code:` in the `lock.unlock` service call; the lock card does not
-prompt for it, because Home Assistant would then demand a code for locking too,
-and locking must always work. The policy is told whether a code is configured
-and whether the one supplied was correct. The code is kept as a salted hash and is never shown again; leave the
-field blank to keep it, or tick "Remove the saved unlock code".
+You get a lock entity, battery, lock state and hub-online sensors, a refresh
+button, and controls for polling (every 5–60 minutes, or off).
+
+## Unlocking
+
+The cloud API asks for no code before unlocking, so this integration decides
+for itself, in one place, whether an unlock may be sent. **Locking is never
+restricted.**
+
+Open the integration's **Configure** dialog:
+
+- **Who may unlock** — the Home Assistant users allowed to unlock. Nobody is
+  allowed until you choose someone. Automations have no user behind them, so
+  they can never unlock, by accident or otherwise.
+- **Unlock code** (optional) — 4–8 digits an allowed user must also supply. The
+  lock card does not prompt for it, because Home Assistant would then demand a
+  code for locking too. Pass it in the action instead:
+
+  ```yaml
+  action: lock.unlock
+  target:
+    entity_id: lock.your_lock
+  data:
+    code: "4812"
+  ```
+
+  The code is kept as a salted hash and is never shown again. Leave the field
+  blank to keep it; tick "Remove the saved unlock code" to drop it.
+
+Things that act as an allowed user count as that user: a script they start, a
+voice assistant linked to their account, a tool holding their access token, a
+wall tablet left logged in as them. Use the code, or a separate Home Assistant
+user that is not on the list, where that matters. Do not set a default code on
+the lock entity: Home Assistant would then add it to every call.
 
 ## Security notes
 
-- The long-lived user token is stored in Home Assistant's config entry
-  (`.storage/core.config_entries`), like other integrations' tokens. Protect
-  your Home Assistant backups accordingly. The unlock code is stored there as a
-  salted hash; a short numeric code can still be guessed from it by someone
-  who has the file.
-- This uses an unofficial API. The vendor can change or block it at any time.
-- State is polled, not pushed. A manual turn of the key shows up at the next poll.
+- **What is stored.** The cloud's long-lived user token sits in Home
+  Assistant's config entry (`.storage/core.config_entries`), like other
+  integrations' tokens. Anyone who can read that file or a backup of it can
+  control the lock through the cloud. The unlock code is stored as a salted
+  hash; a short numeric code can still be guessed from it by someone holding
+  the file. The account password is not stored.
+- **What it contacts.** Only `desismart.io`, over HTTPS. Redirects are refused.
+- **What it does not protect against.** Anyone with administrator access to
+  your Home Assistant can change who may unlock. Secure Home Assistant itself.
+- **Truthfulness over convenience.** After a command the entity shows
+  "locking"/"unlocking" until a fresh reading arrives, and "unavailable" if
+  none does. State is polled, so a manual turn of the key shows up at the next
+  poll.
+- **Supply chain.** Install from a tagged release and review updates. This
+  repository is one person's fork.
+
+Found a security problem? Please report it privately through GitHub's
+"Report a vulnerability" on this repository rather than in a public issue.
 
 ## Development
 
@@ -89,4 +138,4 @@ integration inside a real Home Assistant core.
 
 ## License
 
-MIT, as upstream.
+MIT, as upstream. See [LICENSE](LICENSE).
