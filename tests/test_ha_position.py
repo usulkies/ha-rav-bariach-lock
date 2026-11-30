@@ -75,31 +75,59 @@ async def test_lock_info_newer_than_the_command_replaces_it(hass, wired):
     assert state.attributes.get("assumed_state") is None
 
 
-async def test_lock_info_that_reached_the_cloud_just_before_a_command_is_not_news(hass, wired):
-    _, owner, entity_id = await _setup_with_owner(hass, wired, STALE_LOCKED)
+async def test_info_that_may_predate_the_command_and_contradicts_it_shows_unknown(hass, wired):
+    entry, owner, entity_id = await _setup_with_owner(hass, wired, STALE_LOCKED)
     # The phone app refreshed the lock's info after Home Assistant's last poll.
     wired.default_status = {**STALE_LOCKED, "lastInfoDatetime": 2000}
 
     await _unlock(hass, entity_id, owner)
     await _settle(hass)
 
-    assert hass.states.get(entity_id).state == "unlocked"
+    state = hass.states.get(entity_id)
+    assert state.state == "unknown"
+    assert state.attributes.get("assumed_state") is True
+
+    wired.default_status = {**STALE_UNLOCKED, "lastInfoDatetime": 3000}
+    await hass.data[DOMAIN][entry.entry_id]["coordinator"].async_refresh()
+    await hass.async_block_till_done()
+
+    state = hass.states.get(entity_id)
+    assert state.state == "unlocked"
+    assert state.attributes.get("assumed_state") is None
 
 
-async def test_a_slow_status_read_does_not_hold_a_command_back(hass, wired, monkeypatch):
-    import custom_components.rav_bariach_lock as integration
-
-    monkeypatch.setattr(integration, "INFO_MARK_TIMEOUT_SECONDS", 0.05)
+async def test_a_door_command_is_not_preceded_by_a_status_read(hass, wired):
     _, _, entity_id = await _setup_with_owner(hass, wired, STALE_UNLOCKED)
-    wired.status_delay = 0.5
+    wired.command_delay = 0.2
+    reads_before = wired.hits["status"]
 
-    await asyncio.wait_for(
-        hass.services.async_call("lock", "lock", {"entity_id": entity_id}, blocking=True), 0.3
+    call = hass.async_create_task(
+        hass.services.async_call("lock", "lock", {"entity_id": entity_id}, blocking=True)
     )
+    await asyncio.sleep(0.1)
 
-    assert wired.commands == ["CLOSE"]
-    wired.status_delay = 0
+    assert wired.hits.get("command") == 1
+    assert wired.hits["status"] == reads_before
+    await call
     await _settle(hass)
+
+
+async def test_one_reply_without_a_stamp_does_not_erase_the_command(hass, wired):
+    entry, owner, entity_id = await _setup_with_owner(hass, wired, STALE_LOCKED)
+    coordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
+    await _unlock(hass, entity_id, owner)
+    await _settle(hass)
+    wired.status_responses = [
+        (200, {"status": "success", "data": {"status": 1, "batteryLevel": 80, "isAvailable": 1}})
+    ]
+
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert hass.states.get(entity_id).state == "unknown"
+
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert hass.states.get(entity_id).state == "unlocked"
 
 
 async def test_a_command_the_cloud_refuses_is_not_shown_as_done(hass, wired):
@@ -115,11 +143,20 @@ async def test_a_command_the_cloud_refuses_is_not_shown_as_done(hass, wired):
     assert state.attributes.get("assumed_state") is None
 
 
+async def test_a_newer_command_replaces_the_one_before_it(hass, wired):
+    _, owner, entity_id = await _setup_with_owner(hass, wired, STALE_UNLOCKED)
+    await hass.services.async_call("lock", "lock", {"entity_id": entity_id}, blocking=True)
+    await _settle(hass)
+
+    await _unlock(hass, entity_id, owner)
+    await _settle(hass)
+
+    assert hass.states.get(entity_id).state == "unlocked"
+
+
 async def test_the_last_command_is_still_shown_after_a_restart(hass, wired):
     entry, owner, entity_id = await _setup_with_owner(hass, wired, STALE_LOCKED)
     await _unlock(hass, entity_id, owner)
-    await _settle(hass)
-    await asyncio.sleep(1.1)
 
     await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
@@ -129,11 +166,19 @@ async def test_the_last_command_is_still_shown_after_a_restart(hass, wired):
     assert state.attributes.get("assumed_state") is True
 
 
+async def test_the_command_is_on_disk_as_soon_as_it_is_accepted(hass, wired, hass_storage):
+    entry, owner, entity_id = await _setup_with_owner(hass, wired, STALE_LOCKED)
+
+    await _unlock(hass, entity_id, owner)
+
+    assert hass_storage[f"{DOMAIN}.{entry.entry_id}"]["data"]["locked"] is False
+    await _settle(hass)
+
+
 async def test_removing_the_integration_removes_the_stored_command(hass, wired, hass_storage):
     entry, owner, entity_id = await _setup_with_owner(hass, wired, STALE_LOCKED)
     await _unlock(hass, entity_id, owner)
     await _settle(hass)
-    await asyncio.sleep(1.1)
     assert any(key.startswith(DOMAIN) for key in hass_storage)
 
     await hass.config_entries.async_remove(entry.entry_id)
@@ -142,24 +187,39 @@ async def test_removing_the_integration_removes_the_stored_command(hass, wired, 
     assert not any(key.startswith(DOMAIN) for key in hass_storage)
 
 
-async def test_an_accepted_command_is_announced_as_a_door_event(hass, wired):
+async def test_a_command_finishing_after_removal_does_not_bring_the_file_back(hass, wired, hass_storage):
+    entry, _, entity_id = await _setup_with_owner(hass, wired, STALE_UNLOCKED)
+    wired.command_delay = 0.2
+    call = hass.async_create_task(hass.data["lock"].get_entity(entity_id).async_lock())
+    await asyncio.sleep(0.05)
+
+    await hass.config_entries.async_remove(entry.entry_id)
+    await asyncio.gather(call, return_exceptions=True)
+    await _settle(hass)
+
+    assert wired.commands == ["CLOSE"]
+    assert not any(key.startswith(DOMAIN) for key in hass_storage)
+
+
+async def test_an_accepted_command_alone_is_not_announced_as_a_door_event(hass, wired):
     entry, owner, entity_id = await _setup_with_owner(hass, wired, STALE_LOCKED)
 
     await _unlock(hass, entity_id, owner)
     await _settle(hass)
 
-    action = hass.data[DOMAIN][entry.entry_id]["coordinator"].last_action
-    assert (action["locked"], action["source"]) == (False, "command")
+    assert hass.data[DOMAIN][entry.entry_id]["coordinator"].last_action is None
 
 
-async def test_the_lock_state_sensor_agrees_with_the_lock(hass, wired):
+async def test_the_lock_state_sensor_agrees_with_the_lock_and_says_it_is_assumed(hass, wired):
     _, owner, entity_id = await _setup_with_owner(hass, wired, STALE_LOCKED)
     sensor_id = er.async_get(hass).async_get_entity_id("sensor", DOMAIN, "rav_bariach_7_lock_state")
 
     await _unlock(hass, entity_id, owner)
     await _settle(hass)
 
-    assert hass.states.get(sensor_id).state == "Unlocked"
+    state = hass.states.get(sensor_id)
+    assert state.state == "Unlocked"
+    assert state.attributes.get("assumed_state") is True
 
 
 async def test_a_command_the_cloud_has_overtaken_never_comes_back(hass, wired):
@@ -178,3 +238,39 @@ async def test_a_command_the_cloud_has_overtaken_never_comes_back(hass, wired):
     state = hass.states.get(entity_id)
     assert state.state == "locked"
     assert state.attributes.get("assumed_state") is None
+
+
+async def test_the_card_asks_for_the_code_while_the_position_is_unknown(hass, wired):
+    from custom_components.rav_bariach_lock.unlock_code import make_verifier
+
+    wired.default_status = dict(STALE_LOCKED)
+    owner = await _owner(hass)
+    await _setup(
+        hass, options={"unlock_users": [owner.id], "unlock_code_verifier": make_verifier("2468")}
+    )
+    entity_id = _lock_entity_id(hass)
+    wired.default_status = {**STALE_LOCKED, "lastInfoDatetime": 2000}
+
+    await _unlock(hass, entity_id, owner, code="2468")
+    await _settle(hass)
+
+    state = hass.states.get(entity_id)
+    assert state.state == "unknown"
+    assert state.attributes.get("code_format")
+
+
+async def test_a_poll_that_overlapped_the_command_cannot_date_later_info(hass, wired):
+    entry, owner, entity_id = await _setup_with_owner(hass, wired, STALE_LOCKED)
+    coordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
+    in_flight = {"status": "success", "data": {**STALE_LOCKED, "lastInfoDatetime": 1500}}
+    wired.status_responses = [(200, in_flight, {"delay": 0.3})]
+    wired.default_status = {**STALE_LOCKED, "lastInfoDatetime": 1700}
+    poll = hass.async_create_task(coordinator.async_refresh())
+    await asyncio.sleep(0.05)
+
+    await _unlock(hass, entity_id, owner)
+    await poll
+    await _settle(hass)
+
+    # Both stamps may belong to info taken before the unlock was sent.
+    assert hass.states.get(entity_id).state == "unknown"

@@ -39,11 +39,11 @@ and why this integration can too.
 | Sign-in, checked 30 Nov 2026 | Works | Fails: the cloud rejects its empty registration token | Works |
 | Account password | Not stored | Stored in Home Assistant | Used once, never stored |
 | State updates | Push | Polling | Polling |
-| State after a command | — | Assumed, even after some failures | "Locking…" while it reads the door back; then the cloud's reading if it is newer than the command, otherwise the command, marked as assumed |
+| State after a command | — | Assumed, even after some failures | "Locking…" while it reads the door back; then the cloud's reading if it is known to be newer than the command, otherwise the command marked as assumed, or "unknown" when the two disagree and their order cannot be told |
 | Who can unlock | Anyone, with the security code | Anyone, no code | Only calls made by Home Assistant users you choose; optional code |
 | Host without IPv6 | — | Connection can fail | Retries once over IPv4 |
 | Two commands at once | — | Could reach the cloud out of order | One at a time, in order; an unlock that a newer command overtook, or any command that cannot start in time, is dropped rather than sent late |
-| Tests | None | None | More than 120, over half of them inside a real Home Assistant core |
+| Tests | None | None | More than 130, over half of them inside a real Home Assistant core |
 
 ## Requirements
 
@@ -113,8 +113,8 @@ Open the integration's **Configure** dialog:
   later disabled or deleted stops being allowed, and permission is checked
   again just before the unlock is sent.
 - **Unlock code** (optional) — 4–8 digits an allowed user must also supply.
-  While a code is set and the door is locked, the lock card asks for it when
-  you press Unlock, unless a default code is set on the entity, in which case
+  While a code is set and the door is not shown as unlocked, the lock card
+  asks for it when you press Unlock, unless a default code is set on the entity, in which case
   Home Assistant sends that without asking. In an action, pass it as `code`:
 
   ```yaml
@@ -169,14 +169,26 @@ ask whether it did. For these locks:
   lock's info. Between those moments it keeps repeating the last one, however
   old, and a command sent since does not change it.
 - After a command the cloud accepted, this integration therefore shows the
-  commanded position and marks it as **assumed** (the entity has
-  `assumed_state: true`). It means "the bridge was told to do this", not "the
-  bolt moved". The cloud's reading takes over again as soon as it holds lock
-  info newer than the command.
+  commanded position and marks it as **assumed** (`assumed_state: true` on
+  the lock entity and on the lock state sensor). It means "the bridge was told
+  to do this", not "the bolt moved".
+- The cloud's reading takes over again once it carries lock info that this
+  integration can tell is newer than the command. It tells by comparing the
+  cloud's own info stamps, so it cannot always tell: info that reached the
+  cloud between the last poll and the command looks the same as info that
+  arrived just after it. When such a reading contradicts the command, the
+  position is shown as **unknown** until newer info arrives or you send
+  another command.
 - A turn of the key or the thumb-turn is not seen at all until the app next
   reads the lock.
-- The last command is kept across restarts, in
-  `.storage/rav_bariach_lock.<entry id>`.
+- The lock event and the last action sensor only report changes the cloud
+  observed. A command sent from Home Assistant does not fire them by itself.
+- The last accepted command is kept across restarts, in
+  `.storage/rav_bariach_lock.<entry id>`. It holds the direction and the
+  cloud's info stamps, nothing else, and is deleted with the integration.
+- With an unlock code set, the card asks for it unless the position shown is
+  "unlocked". If the card shows "unlocked" but the door is in fact locked,
+  press Lock first; the card will then ask for the code.
 
 Do not build anything that depends on the door being locked on this state
 alone. An automation that locks the door on a schedule is fine: it sends the
@@ -196,8 +208,9 @@ command whatever the state says.
 - **Truthfulness over convenience.** After a command the entity shows
   "locking"/"unlocking" while it reads the door back: usually well under half
   a minute, longer if the cloud is slow to answer. It then shows the cloud's
-  reading when that is newer than the command, the command marked as assumed
-  when it is not, and "unavailable" if the readings failed. A command the
+  reading when that is known to be newer than the command, otherwise the
+  command marked as assumed or "unknown", and "unavailable" if the readings
+  failed. A command the
   cloud accepted is not proof that the door moved. See
   [How much to trust the position](#how-much-to-trust-the-position).
 - **A lying cloud.** The door's position comes from the vendor's cloud. A

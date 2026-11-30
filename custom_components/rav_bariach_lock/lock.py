@@ -48,8 +48,8 @@ class RavBariachLock(CoordinatorEntity[RavBariachCoordinator], LockEntity):
     """The door lock.
 
     The position shown is the cloud's reading, unless a command was accepted
-    after the lock info behind that reading was taken; then it is the command,
-    marked as assumed, until the cloud holds newer info.
+    since the lock info behind that reading; then it is the command, marked as
+    assumed, or unknown when the two disagree and their order cannot be told.
     """
 
     _attr_has_entity_name = True
@@ -90,9 +90,9 @@ class RavBariachLock(CoordinatorEntity[RavBariachCoordinator], LockEntity):
     @property
     def code_format(self) -> str | None:
         # Setting this makes the lock card ask for a code, which is the only way
-        # to give one from the card. Offered only while locked, so locking an
+        # to give one from the card. Not offered while unlocked, so locking an
         # open door shows no prompt.
-        if self._code_verifier and self.is_locked:
+        if self._code_verifier and self.is_locked is not False:
             return CODE_PROMPT_PATTERN
         return None
 
@@ -230,12 +230,13 @@ class RavBariachLock(CoordinatorEntity[RavBariachCoordinator], LockEntity):
 
         api = self.coordinator.api
         session = async_get_clientsession(self.hass)
+        mark = self.coordinator.info_mark
         try:
-            info_mark = await self.coordinator.async_info_mark()
             if locking:
                 await api.lock(session)
             else:
                 await api.unlock(session, guard)
+            await self.coordinator.async_note_command(locking, mark)
         except RavBariachError as err:
             # Whatever went wrong, the door is read back: an earlier command may
             # have moved it, and a rejected sign-in surfaces through that read.
@@ -248,7 +249,6 @@ class RavBariachLock(CoordinatorEntity[RavBariachCoordinator], LockEntity):
             # already have reached the door, so read it back either way.
             self._start_confirmation(turn, locking)
             raise
-        self.coordinator.async_note_command(locking, info_mark)
         self._start_confirmation(turn, locking)
 
     def _start_confirmation(self, turn: int, locking: bool) -> None:

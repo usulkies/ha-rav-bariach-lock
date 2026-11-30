@@ -94,6 +94,10 @@ class RavBariachLockStateSensor(CoordinatorEntity[RavBariachCoordinator], Sensor
         return "Locked" if locked else "Unlocked"
 
     @property
+    def assumed_state(self) -> bool:
+        return self.coordinator.position[1]
+
+    @property
     def icon(self) -> str:
         if self.coordinator.position[0]:
             return "mdi:lock"

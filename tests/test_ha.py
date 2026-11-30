@@ -116,7 +116,7 @@ async def test_unlock_is_not_sent_while_the_policy_refuses_it(hass, wired):
     assert wired.commands == []
 
 
-async def test_lock_command_ends_on_the_cloud_reading_not_on_an_assumption(hass, wired):
+async def test_lock_command_the_cloud_contradicts_without_dating_it_ends_unknown(hass, wired):
     wired.default_status = {"status": 0, "batteryLevel": 80, "isAvailable": 1}
     await _setup(hass)
     entity_id = _lock_entity_id(hass)
@@ -127,7 +127,7 @@ async def test_lock_command_ends_on_the_cloud_reading_not_on_an_assumption(hass,
     await _settle(hass)
 
     assert wired.commands == ["CLOSE"]
-    assert hass.states.get(entity_id).state == "unlocked"
+    assert hass.states.get(entity_id).state == "unknown"
 
 
 async def test_lock_command_shows_locked_once_the_cloud_confirms(hass, wired):
@@ -194,8 +194,7 @@ async def test_overlapping_lock_calls_are_confirmed_once_by_the_latest(hass, wir
     await _settle(hass)
 
     assert wired.commands == ["CLOSE", "CLOSE"]
-    # One read ahead of each command, then a single confirmation.
-    assert wired.hits["status"] - reads_before == 3
+    assert wired.hits["status"] - reads_before == 1
     assert hass.states.get(entity_id).state == "locked"
 
 
@@ -221,7 +220,7 @@ async def test_cancelled_lock_call_still_reads_the_door_back(hass, wired):
 async def test_failed_reads_after_a_command_show_unavailable_not_an_old_reading(hass, wired):
     await _setup(hass)
     entity_id = _lock_entity_id(hass)
-    wired.status_responses = [(500, None), (500, None), (500, None)]
+    wired.status_responses = [(500, None), (500, None)]
 
     await hass.services.async_call("lock", "lock", {"entity_id": entity_id}, blocking=True)
     await _settle(hass)
