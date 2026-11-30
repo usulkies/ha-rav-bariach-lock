@@ -789,9 +789,9 @@ async def test_lock_requested_during_the_final_account_lookup_still_cancels_the_
     real_unlock = api.unlock
     sending = {"now": False}
 
-    async def marking_unlock(session, guard=None):
+    async def marking_unlock(session, *args):
         sending["now"] = True
-        return await real_unlock(session, guard)
+        return await real_unlock(session, *args)
 
     async def lookup_slow_while_sending(user_id):
         # Only the lookup made by the last-moment check, inside the send, is slowed.

@@ -166,13 +166,77 @@ async def test_the_last_command_is_still_shown_after_a_restart(hass, wired):
     assert state.attributes.get("assumed_state") is True
 
 
-async def test_the_command_is_on_disk_as_soon_as_it_is_accepted(hass, wired, hass_storage):
+async def test_an_accepted_command_is_written_to_storage_without_waiting_for_a_restart(
+    hass, wired, hass_storage
+):
     entry, owner, entity_id = await _setup_with_owner(hass, wired, STALE_LOCKED)
 
     await _unlock(hass, entity_id, owner)
+    await hass.async_block_till_done(wait_background_tasks=True)
 
-    assert hass_storage[f"{DOMAIN}.{entry.entry_id}"]["data"]["locked"] is False
+    stored = hass_storage[f"{DOMAIN}.{entry.entry_id}"]["data"]
+    assert stored["command"]["locked"] is False
+
+
+async def test_a_failed_write_is_tried_again_at_the_next_reading(hass, wired, hass_storage, monkeypatch):
+    from homeassistant.helpers.storage import Store
+
+    entry, _, _ = await _setup_with_owner(hass, wired, STALE_LOCKED)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    coordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
+    key = f"{DOMAIN}.{entry.entry_id}"
+    real_save = Store.async_save
+    failures = [OSError("disk full")]
+
+    async def flaky_save(self, data):
+        if self.key == key and failures:
+            raise failures.pop()
+        await real_save(self, data)
+
+    monkeypatch.setattr(Store, "async_save", flaky_save)
+    wired.default_status = {**STALE_LOCKED, "lastInfoDatetime": 2000}
+    await coordinator.async_refresh()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert hass_storage[key]["data"]["high"] == 1000
+
+    # The same reading again: nothing new to remember, only the write to repeat.
+    await coordinator.async_refresh()
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert hass_storage[key]["data"]["high"] == 2000
+
+
+async def test_a_reload_waits_for_a_command_in_flight_and_keeps_it(hass, wired):
+    entry, _, entity_id = await _setup_with_owner(hass, wired, STALE_UNLOCKED)
+    wired.command_delay = 0.2
+    call = hass.async_create_task(hass.data["lock"].get_entity(entity_id).async_lock())
+    await asyncio.sleep(0.05)
+
+    await hass.config_entries.async_reload(entry.entry_id)
+    await asyncio.gather(call, return_exceptions=True)
+    await hass.async_block_till_done()
+
+    state = hass.states.get(entity_id)
+    assert wired.commands == ["CLOSE"]
+    assert state.state == "locked"
+    assert state.attributes.get("assumed_state") is True
+
+
+async def test_older_info_cannot_bring_back_a_position_newer_info_replaced(hass, wired):
+    entry, owner, entity_id = await _setup_with_owner(hass, wired, STALE_LOCKED)
+    coordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
+    await _unlock(hass, entity_id, owner)
     await _settle(hass)
+    wired.default_status = {**STALE_UNLOCKED, "lastInfoDatetime": 2000}
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert hass.states.get(entity_id).state == "unlocked"
+    wired.default_status = {**STALE_LOCKED, "lastInfoDatetime": 500}
+
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert hass.states.get(entity_id).state == "unknown"
 
 
 async def test_removing_the_integration_removes_the_stored_command(hass, wired, hass_storage):

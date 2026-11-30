@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import socket
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
@@ -15,7 +16,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .api import RavBariachAPI, RavBariachAuthError, RavBariachError
-from .command_memory import CommandMemory, async_forget_command, command_memory
+from .command_memory import CommandMemory, async_forget
 from .const import (
     CONF_DEVICE_ID,
     CONF_LOCK_ID,
@@ -53,7 +54,7 @@ def _get_update_interval(entry: ConfigEntry) -> timedelta | None:
 
 
 class RavBariachCoordinator(DataUpdateCoordinator):
-    """Holds the last cloud reading and the last accepted command, and announces state changes."""
+    """Holds the last cloud reading and what is remembered about the door, and announces state changes."""
 
     def __init__(
         self, hass: HomeAssistant, api: RavBariachAPI, entry: ConfigEntry, memory: CommandMemory
@@ -76,22 +77,29 @@ class RavBariachCoordinator(DataUpdateCoordinator):
 
     @property
     def position(self) -> tuple[bool | None, bool]:
-        """(locked, assumed) as it should be shown."""
+        """(locked, uncertain) as it should be shown."""
         if self.data is None:
             return None, False
-        # The floor, if this reading could set one, was set when it arrived.
-        return judge(self.data, self._memory.command, taken_after=False)[:2]
+        # The memory already reflects this reading; judging again changes nothing.
+        return judge(self.data, self._memory.state, taken_after=False)[:2]
 
     @property
     def info_mark(self) -> int | None:
         """The newest lock-info stamp seen; take it before sending a command."""
-        return (self.data or {}).get("info_at")
+        return self._memory.state.high
 
-    async def async_note_command(self, locked: bool, mark: int | None) -> None:
+    def note_command(self, locked: bool, mark: int | None) -> None:
         """Record a command the cloud accepted. It replaces any earlier one."""
         self._memory.accepted += 1
-        await self._memory.async_set(Command(locked=locked, mark=mark))
+        self._memory.update(replace(self._memory.state, command=Command(locked=locked, mark=mark)))
         self.async_update_listeners()
+
+    async def async_close(self) -> None:
+        """Let a command or a reading in flight finish, then stop writing to storage."""
+        await self.api.async_close()
+        async with self._read_lock:
+            pass
+        await self._memory.async_close()
 
     def async_add_lock_change_listener(self, listener: Callable) -> Callable:
         """Register listener(locked: bool, event_type: str, source: str); returns an unsubscribe."""
@@ -147,11 +155,16 @@ class RavBariachCoordinator(DataUpdateCoordinator):
             except RavBariachError as err:
                 raise UpdateFailed(str(err)) from err
             self._announce_transition(result, "poll")
-            # A reading that overlapped a command may have been taken before it.
-            kept = judge(
-                result, self._memory.command, taken_after=accepted == self._memory.accepted
-            )[2]
-            await self._memory.async_set(kept)
+            # Nothing is awaited from here until the reading is installed, so
+            # the memory and the reading it was judged against change together.
+            self._memory.update(
+                judge(
+                    result,
+                    self._memory.state,
+                    # A reading that overlapped a command may have been taken before it.
+                    taken_after=accepted == self._memory.accepted,
+                )[2]
+            )
             return result
 
 
@@ -180,7 +193,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         lock_id=entry.data[CONF_LOCK_ID],
         ipv4_session=lambda: async_get_clientsession(hass, family=socket.AF_INET),
     )
-    memory = command_memory(hass, entry.entry_id)
+    memory = CommandMemory(hass, entry.entry_id)
     await memory.async_load()
     coordinator = RavBariachCoordinator(hass, api, entry, memory)
     await coordinator.async_config_entry_first_refresh()
@@ -203,9 +216,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unload_ok:
-        hass.data[DOMAIN].pop(entry.entry_id)
+        # Before a replacement is set up or the stored state is deleted.
+        await hass.data[DOMAIN].pop(entry.entry_id)["coordinator"].async_close()
     return unload_ok
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    await async_forget_command(hass, entry.entry_id)
+    await async_forget(hass, entry.entry_id)

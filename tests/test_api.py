@@ -427,3 +427,45 @@ def test_connection_error_without_an_os_reason_still_gets_a_fixed_text(api_modul
             raise AttributeError("not set on this aiohttp version")
 
     assert api_module._os_reason(NoReason.__new__(NoReason)) == "no further detail"
+
+
+async def test_acceptance_is_reported_before_the_next_command_can_start(api_module, cloud, session):
+    api = _client(api_module, cloud)
+    seen = []
+
+    await asyncio.gather(
+        api.lock(session, accepted=lambda: seen.append(("lock", list(cloud.commands)))),
+        api.unlock(session, accepted=lambda: seen.append(("unlock", list(cloud.commands)))),
+    )
+
+    assert seen == [("lock", ["CLOSE"]), ("unlock", ["CLOSE", "OPEN"])]
+
+
+async def test_a_command_the_cloud_did_not_accept_is_not_reported_as_accepted(api_module, cloud, session):
+    cloud.command_responses = [(500, None), (200, {"status": "unsuccess", "message": "", "data": ""})]
+    api = _client(api_module, cloud)
+    seen = []
+
+    for _ in range(2):
+        with pytest.raises(api_module.RavBariachError):
+            await api.lock(session, accepted=lambda: seen.append("lock"))
+
+    assert seen == []
+
+
+async def test_closing_the_client_waits_for_the_command_in_flight_and_refuses_later_ones(
+    api_module, cloud, session
+):
+    cloud.command_delay = 0.2
+    api = _client(api_module, cloud)
+    seen = []
+    in_flight = asyncio.create_task(api.lock(session, accepted=lambda: seen.append("lock")))
+    await asyncio.sleep(0.05)
+
+    await api.async_close()
+
+    assert seen == ["lock"]
+    await in_flight
+    with pytest.raises(api_module.RavBariachError):
+        await api.unlock(session)
+    assert cloud.commands == ["CLOSE"]

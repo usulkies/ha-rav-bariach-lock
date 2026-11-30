@@ -19,7 +19,7 @@ def _stamp(value: Any) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
-def _optional_stamp_ok(value: Any) -> bool:
+def _is_optional_stamp(value: Any) -> bool:
     return value is None or _stamp(value) is not None
 
 
@@ -29,60 +29,88 @@ class Command:
 
     `mark` is the newest stamp seen before the command was sent, `floor` the
     stamp of the first reading taken after it was accepted. Info stamped above
-    the floor reached the cloud after the command; info between the two may
-    have arrived on either side of it.
+    the floor reached the cloud after the command; info above the mark but not
+    above the floor may have arrived on either side of it.
     """
 
     locked: bool
     mark: int | None
     floor: int | None = None
 
+
+@dataclass(frozen=True)
+class Memory:
+    """What is known so far: the newest lock info seen and the last accepted command."""
+
+    high: int | None = None
+    high_locked: bool | None = None
+    command: Command | None = None
+
     def as_stored(self) -> dict[str, Any]:
-        return {"locked": self.locked, "mark": self.mark, "floor": self.floor}
+        command = self.command
+        return {
+            "high": self.high,
+            "high_locked": self.high_locked,
+            "command": None
+            if command is None
+            else {"locked": command.locked, "mark": command.mark, "floor": command.floor},
+        }
 
     @classmethod
-    def from_stored(cls, stored: Any) -> Command | None:
-        if not isinstance(stored, dict) or not isinstance(stored.get("locked"), bool):
-            return None
-        if "mark" not in stored or not _optional_stamp_ok(stored["mark"]):
-            return None
-        if not _optional_stamp_ok(stored.get("floor")):
-            return None
-        return cls(locked=stored["locked"], mark=stored["mark"], floor=stored.get("floor"))
+    def from_stored(cls, stored: Any) -> Memory:
+        """Rebuild a saved memory; anything unusable starts from nothing."""
+        if not isinstance(stored, dict):
+            return cls()
+        high, high_locked, raw = stored.get("high"), stored.get("high_locked"), stored.get("command")
+        if not _is_optional_stamp(high) or high_locked not in (True, False, None):
+            return cls()
+        command = None
+        if raw is not None:
+            if (
+                not isinstance(raw, dict)
+                or not isinstance(raw.get("locked"), bool)
+                or not _is_optional_stamp(raw.get("mark"))
+                or not _is_optional_stamp(raw.get("floor"))
+            ):
+                return cls()
+            command = Command(locked=raw["locked"], mark=raw.get("mark"), floor=raw.get("floor"))
+        return cls(high=high, high_locked=high_locked, command=command)
 
 
 def judge(
-    reading: dict[str, Any], command: Command | None, *, taken_after: bool = True
-) -> tuple[bool | None, bool, Command | None]:
-    """(locked, assumed, command to keep) for a reading and the last accepted command.
+    reading: dict[str, Any], memory: Memory, *, taken_after: bool = True
+) -> tuple[bool | None, bool, Memory]:
+    """(locked, uncertain, memory to keep) for a reading and what was known before it.
 
     `taken_after` is False for a reading that may have been taken before the
-    command was accepted; such a reading cannot serve as the floor.
+    last command was accepted; such a reading cannot serve as its floor.
 
     An accepted command says the hub was asked to move the bolt, not that the
-    bolt moved, so a position taken from one is always marked as assumed. When
-    the reading contradicts the command and their order cannot be told, the
-    position is unknown.
+    bolt moved, so a position taken from one is always uncertain. A reading
+    that contradicts what is known without being provably newer leaves the
+    position unknown.
     """
-    if command is None:
-        return reading.get("locked"), False, None
-
+    locked = reading.get("locked")
     stamp = _stamp(reading.get("info_at"))
-    agrees = reading.get("locked") is command.locked
-    is_news = predates = False
-    if stamp is not None and command.mark is not None:
-        if command.floor is None and taken_after and stamp >= command.mark:
-            command = replace(command, floor=stamp)
-        if command.floor is None:
-            predates = stamp == command.mark
-        elif stamp > command.floor:
-            is_news = True
-        elif stamp == command.floor:
-            predates = stamp == command.mark
-            is_news = not predates and agrees
+    command = memory.command
+    # Info older than something already seen, or undated, proves nothing new.
+    dated = stamp is not None and (memory.high is None or stamp >= memory.high)
 
-    if is_news:
-        return reading.get("locked"), False, None
-    if predates or agrees:
-        return command.locked, True, command
-    return None, True, command
+    if command is None:
+        if dated:
+            return locked, False, replace(memory, high=stamp, high_locked=locked)
+        if memory.high is None or locked == memory.high_locked:
+            return locked, False, memory
+        return None, True, memory
+
+    predates = False
+    if dated:
+        if command.floor is not None and stamp > command.floor:
+            return locked, False, Memory(high=stamp, high_locked=locked)
+        if command.floor is None and taken_after:
+            command = replace(command, floor=stamp)
+        predates = stamp == command.mark
+        memory = Memory(high=stamp, high_locked=locked, command=command)
+    if predates or locked is command.locked:
+        return command.locked, True, memory
+    return None, True, memory

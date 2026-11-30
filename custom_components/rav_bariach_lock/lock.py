@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import re
 
@@ -230,13 +231,14 @@ class RavBariachLock(CoordinatorEntity[RavBariachCoordinator], LockEntity):
 
         api = self.coordinator.api
         session = async_get_clientsession(self.hass)
-        mark = self.coordinator.info_mark
+        accepted = functools.partial(
+            self.coordinator.note_command, locking, self.coordinator.info_mark
+        )
         try:
             if locking:
-                await api.lock(session)
+                await api.lock(session, accepted)
             else:
-                await api.unlock(session, guard)
-            await self.coordinator.async_note_command(locking, mark)
+                await api.unlock(session, guard, accepted)
         except RavBariachError as err:
             # Whatever went wrong, the door is read back: an earlier command may
             # have moved it, and a rejected sign-in surfaces through that read.

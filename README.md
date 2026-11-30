@@ -43,7 +43,7 @@ and why this integration can too.
 | Who can unlock | Anyone, with the security code | Anyone, no code | Only calls made by Home Assistant users you choose; optional code |
 | Host without IPv6 | — | Connection can fail | Retries once over IPv4 |
 | Two commands at once | — | Could reach the cloud out of order | One at a time, in order; an unlock that a newer command overtook, or any command that cannot start in time, is dropped rather than sent late |
-| Tests | None | None | More than 130, over half of them inside a real Home Assistant core |
+| Tests | None | None | More than 140, over half of them inside a real Home Assistant core |
 
 ## Requirements
 
@@ -176,16 +176,21 @@ ask whether it did. For these locks:
   integration can tell is newer than the command. It tells by comparing the
   cloud's own info stamps, so it cannot always tell: info that reached the
   cloud between the last poll and the command looks the same as info that
-  arrived just after it. When such a reading contradicts the command, the
-  position is shown as **unknown** until newer info arrives or you send
-  another command.
+  arrived just after it. Until provably newer info arrives, a reading that
+  agrees with the command leaves the position assumed, and one that
+  contradicts it makes the position **unknown**. Sending another command
+  also settles it.
+- The same caution applies without a command: a reading that carries older
+  info than one already seen, or no stamp at all, and contradicts it is shown
+  as unknown rather than believed.
 - A turn of the key or the thumb-turn is not seen at all until the app next
   reads the lock.
 - The lock event and the last action sensor only report changes the cloud
   observed. A command sent from Home Assistant does not fire them by itself.
-- The last accepted command is kept across restarts, in
-  `.storage/rav_bariach_lock.<entry id>`. It holds the direction and the
-  cloud's info stamps, nothing else, and is deleted with the integration.
+- What is remembered is kept across restarts, in
+  `.storage/rav_bariach_lock.<entry id>`: the direction of the last accepted
+  command, the position last read from the cloud and the cloud's info stamps,
+  nothing else. It is deleted with the integration.
 - With an unlock code set, the card asks for it unless the position shown is
   "unlocked". If the card shows "unlocked" but the door is in fact locked,
   press Lock first; the card will then ask for the code.

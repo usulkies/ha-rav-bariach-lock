@@ -189,6 +189,7 @@ class RavBariachAPI:
         # Held from before authentication until the reply, so two commands for
         # the same door can never overtake each other on the way to the cloud.
         self._command_lock = asyncio.Lock()
+        self._closed = False
 
     @property
     def user_token(self) -> str | None:
@@ -379,21 +380,35 @@ class RavBariachAPI:
             )
         return locks
 
-    async def lock(self, session: ClientSession) -> None:
-        await self._command(session, OPERATION_LOCK)
+    async def lock(
+        self, session: ClientSession, accepted: Callable[[], None] | None = None
+    ) -> None:
+        """Send a lock. `accepted` is called once the cloud has accepted it,
+        before any later command can start, so acceptances are seen in order."""
+        await self._command(session, OPERATION_LOCK, accepted=accepted)
 
     async def unlock(
-        self, session: ClientSession, guard: Callable[[], Awaitable[bool]] | None = None
+        self,
+        session: ClientSession,
+        guard: Callable[[], Awaitable[bool]] | None = None,
+        accepted: Callable[[], None] | None = None,
     ) -> None:
         """Send an unlock. `guard` is asked once more just before it goes out,
         after any wait for an earlier command or a new session token."""
-        await self._command(session, OPERATION_UNLOCK, guard)
+        await self._command(session, OPERATION_UNLOCK, guard, accepted)
+
+    async def async_close(self) -> None:
+        """Refuse further door commands and wait for the one in flight."""
+        self._closed = True
+        async with self._command_lock:
+            pass
 
     async def _command(
         self,
         session: ClientSession,
         operation: str,
         guard: Callable[[], Awaitable[bool]] | None = None,
+        accepted: Callable[[], None] | None = None,
     ) -> None:
         # A command that cannot start promptly is dropped, never sent late.
         try:
@@ -404,6 +419,8 @@ class RavBariachAPI:
                 "lock command: another command is still in progress"
             ) from err
         try:
+            if self._closed:
+                raise RavBariachConnectionError("lock command: this client has been closed")
             jwt = await self._session_jwt(session)
 
             async def check_guard() -> None:
@@ -426,6 +443,8 @@ class RavBariachAPI:
                 raise
             if body.get("status") != "success":
                 raise RavBariachConnectionError("lock command: not accepted by the cloud")
+            if accepted is not None:
+                accepted()
         finally:
             self._command_lock.release()
 
