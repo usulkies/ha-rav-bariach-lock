@@ -42,7 +42,7 @@ and why this integration can too.
 | State after a command | — | Assumed, even after some failures | "Locking…" while it reads the door back, then whatever the cloud reports |
 | Who can unlock | Anyone, with the security code | Anyone, no code | Only calls made by Home Assistant users you choose; optional code |
 | Two commands at once | — | Could reach the cloud out of order | One at a time, in order; one that cannot start in time is dropped, not sent late |
-| Tests | None | None | 75, most of them inside a real Home Assistant core |
+| Tests | None | None | 75, half of them inside a real Home Assistant core |
 
 ## Requirements
 
