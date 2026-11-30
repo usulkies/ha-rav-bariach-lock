@@ -114,7 +114,8 @@ Open the integration's **Configure** dialog:
   again just before the unlock is sent.
 - **Unlock code** (optional) — 4–8 digits an allowed user must also supply.
   While a code is set and the door is locked, the lock card asks for it when
-  you press Unlock. In an action, pass it as `code`:
+  you press Unlock, unless a default code is set on the entity, in which case
+  Home Assistant sends that without asking. In an action, pass it as `code`:
 
   ```yaml
   action: lock.unlock

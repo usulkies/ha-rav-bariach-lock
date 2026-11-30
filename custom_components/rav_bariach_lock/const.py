@@ -31,7 +31,10 @@ CONF_UNLOCK_CODE_VERIFIER = "unlock_code_verifier"  # salted hash kept in option
 CONF_CLEAR_UNLOCK_CODE = "clear_unlock_code"
 CONF_UNLOCK_USERS = "unlock_users"                  # Home Assistant user ids allowed to unlock
 UNLOCK_CODE_PATTERN = r"^\d{4,8}$"
-UNLOCK_CODE_OR_NONE_PATTERN = r"^(\d{4,8})?$"
+# Declared only so the lock card shows its code prompt. It accepts anything,
+# because Home Assistant rejects a lock service whose code does not match and
+# a lock command must never be rejected; the code itself is checked on unlock.
+CODE_PROMPT_PATTERN = r"^[\s\S]*$"
 
 # Polling defaults
 POLL_INTERVAL_DEFAULT = 5      # minutes

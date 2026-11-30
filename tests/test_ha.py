@@ -858,3 +858,36 @@ async def test_unlock_list_shows_the_login_name_next_to_the_display_name(hass, w
         value for key, value in form["data_schema"].schema.items() if str(key) == "unlock_users"
     )
     assert [option["label"] for option in selector.config["options"]] == ["Dana Levi (dana)"]
+
+
+async def _coded_lock(hass):
+    from custom_components.rav_bariach_lock.unlock_code import make_verifier
+
+    owner = await _owner(hass)
+    await _setup(
+        hass, options={"unlock_users": [owner.id], "unlock_code_verifier": make_verifier("4812")}
+    )
+    return owner, _lock_entity_id(hass)
+
+
+async def test_lock_is_sent_even_with_a_code_that_is_not_a_valid_unlock_code(hass, wired):
+    _, entity_id = await _coded_lock(hass)
+
+    await hass.services.async_call(
+        "lock", "lock", {"entity_id": entity_id, "code": "not-a-code"}, blocking=True
+    )
+    await _settle(hass)
+
+    assert wired.commands == ["CLOSE"]
+
+
+async def test_lock_is_sent_even_when_the_entity_has_an_unusable_default_code(hass, wired):
+    _, entity_id = await _coded_lock(hass)
+    er.async_get(hass).async_update_entity_options(entity_id, "lock", {"default_code": "stale!"})
+    await hass.async_block_till_done()
+    assert _entity(hass)._lock_option_default_code == "stale!"
+
+    await hass.services.async_call("lock", "lock", {"entity_id": entity_id}, blocking=True)
+    await _settle(hass)
+
+    assert wired.commands == ["CLOSE"]

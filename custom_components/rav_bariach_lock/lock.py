@@ -21,7 +21,7 @@ from .const import (
     CONF_UNLOCK_CODE_VERIFIER,
     CONF_UNLOCK_USERS,
     DOMAIN,
-    UNLOCK_CODE_OR_NONE_PATTERN,
+    CODE_PROMPT_PATTERN,
 )
 from .unlock_code import code_matches
 from .unlock_policy import unlock_permitted
@@ -88,12 +88,10 @@ class RavBariachLock(CoordinatorEntity[RavBariachCoordinator], LockEntity):
     @property
     def code_format(self) -> str | None:
         # Setting this makes the lock card ask for a code, which is the only way
-        # to give one from the card. Home Assistant checks every lock service
-        # against the pattern, so the pattern also accepts no code at all: a
-        # lock command must never be held back for want of one. Offered only
-        # while locked, so locking an open door shows no prompt.
+        # to give one from the card. Offered only while locked, so locking an
+        # open door shows no prompt.
         if self._code_verifier and self.is_locked:
-            return UNLOCK_CODE_OR_NONE_PATTERN
+            return CODE_PROMPT_PATTERN
         return None
 
     @property
