@@ -253,3 +253,24 @@ async def test_command_is_not_sent_when_its_guard_says_no_at_the_last_moment(api
         await api.unlock(session, guard=no_longer_allowed)
 
     assert cloud.commands == []
+
+
+async def test_compressed_reply_is_refused_and_never_asked_for(api_module, cloud, session):
+    cloud.compress_status = True
+    api = _client(api_module, cloud)
+
+    with pytest.raises(api_module.RavBariachConnectionError):
+        await api.get_status(session)
+
+    assert cloud.accept_encodings == ["identity"]
+
+
+async def test_session_token_with_absurd_nesting_is_a_connection_error(api_module, cloud, session):
+    import base64
+
+    payload = base64.urlsafe_b64encode(("[" * 3000 + "]" * 3000).encode()).rstrip(b"=").decode()
+    cloud.refresh_raw_jwt = f"aGVhZGVy.{payload}.sig"
+    api = _client(api_module, cloud)
+
+    with pytest.raises(api_module.RavBariachConnectionError):
+        await api.get_status(session)

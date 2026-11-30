@@ -40,6 +40,9 @@ HEADERS_BASE = {
     "User-Agent": "Dart/3.10 (dart:io)",
     "accept": "application/json",
     "accept-language": "he-IL",
+    # Replies must arrive uncompressed so their size can be capped before
+    # anything is expanded in memory.
+    "Accept-Encoding": "identity",
 }
 
 OPERATION_LOCK = "CLOSE"
@@ -65,7 +68,7 @@ def _jwt_expiry(token: str) -> int | None:
     try:
         payload = parts[1] + "=" * (-len(parts[1]) % 4)
         exp = json.loads(base64.urlsafe_b64decode(payload)).get("exp")
-    except (ValueError, AttributeError):
+    except (ValueError, AttributeError, RecursionError):
         return None
     return exp if isinstance(exp, int) and not isinstance(exp, bool) else None
 
@@ -198,6 +201,8 @@ class RavBariachAPI:
                     raise RavBariachConnectionError(f"{operation}: rate limited by the cloud")
                 if resp.status != 200:
                     raise RavBariachConnectionError(f"{operation}: HTTP {resp.status}")
+                if resp.headers.get("Content-Encoding", "identity").lower() != "identity":
+                    raise RavBariachConnectionError(f"{operation}: compressed reply refused")
                 raw = bytearray()
                 async for chunk in resp.content.iter_chunked(8192):
                     raw += chunk

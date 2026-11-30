@@ -626,3 +626,118 @@ async def test_a_refused_caller_cannot_make_an_allowed_unlock_fail(hass, wired, 
     await _settle(hass)
 
     assert wired.commands == ["OPEN"]
+
+
+async def test_overlapping_guesses_cannot_exceed_the_guess_limit(hass, wired, monkeypatch):
+    import time
+
+    from custom_components.rav_bariach_lock import lock as lock_module
+
+    owner, entity_id = await _setup_with_code(hass, monkeypatch)
+    checked: list[str] = []
+
+    def counting_match(code, verifier):
+        checked.append(code)
+        time.sleep(0.05)
+        return False
+
+    monkeypatch.setattr(lock_module, "code_matches", counting_match)
+
+    results = await asyncio.gather(
+        *(_unlock(hass, entity_id, owner, code=f"000{n}") for n in range(6)),
+        return_exceptions=True,
+    )
+
+    assert all(isinstance(result, HomeAssistantError) for result in results)
+    assert len(checked) == 2
+    assert wired.commands == []
+
+
+async def test_one_users_wrong_guesses_do_not_lock_out_another_user(hass, wired, monkeypatch):
+    owner, entity_id = await _setup_with_code(hass, monkeypatch)
+    partner = await _owner(hass, "Partner")
+    entry = hass.config_entries.async_entries(DOMAIN)[0]
+    hass.config_entries.async_update_entry(
+        entry, options={**entry.options, "unlock_users": [owner.id, partner.id]}
+    )
+    await hass.async_block_till_done()
+    entity_id = _lock_entity_id(hass)
+
+    for guess in ("0000", "1111", "2222"):
+        with pytest.raises(HomeAssistantError):
+            await _unlock(hass, entity_id, partner, code=guess)
+    await _unlock(hass, entity_id, owner, code="4812")
+    await _settle(hass)
+
+    assert wired.commands == ["OPEN"]
+
+
+async def test_a_listed_user_without_the_code_cannot_displace_anothers_unlock(hass, wired, monkeypatch):
+    import time
+
+    from custom_components.rav_bariach_lock import lock as lock_module
+
+    owner, entity_id = await _setup_with_code(hass, monkeypatch)
+    partner = await _owner(hass, "Partner")
+    entry = hass.config_entries.async_entries(DOMAIN)[0]
+    hass.config_entries.async_update_entry(
+        entry, options={**entry.options, "unlock_users": [owner.id, partner.id]}
+    )
+    await hass.async_block_till_done()
+    entity_id = _lock_entity_id(hass)
+
+    def slow_match(code, verifier):
+        time.sleep(0.2)
+        return code == "4812"
+
+    monkeypatch.setattr(lock_module, "code_matches", slow_match)
+
+    allowed = hass.async_create_task(_unlock(hass, entity_id, owner, code="4812"))
+    await asyncio.sleep(0.05)
+    with pytest.raises(HomeAssistantError):
+        await _unlock(hass, entity_id, partner)
+    await allowed
+    await _settle(hass)
+
+    assert wired.commands == ["OPEN"]
+
+
+async def test_unlock_waiting_to_be_sent_is_dropped_when_a_code_is_then_required(hass, wired):
+    from custom_components.rav_bariach_lock.unlock_code import make_verifier
+
+    owner = await _owner(hass)
+    entry = await _setup(hass, options={"unlock_users": [owner.id]})
+    entity_id = _lock_entity_id(hass)
+    wired.command_delay = 0.3
+
+    lock_call = hass.async_create_task(
+        hass.services.async_call("lock", "lock", {"entity_id": entity_id}, blocking=True)
+    )
+    await asyncio.sleep(0.05)
+    unlock_call = hass.async_create_task(_unlock(hass, entity_id, owner))
+    await asyncio.sleep(0.05)
+    hass.config_entries.async_update_entry(
+        entry, options={**entry.options, "unlock_code_verifier": make_verifier("4812")}
+    )
+    results = await asyncio.gather(lock_call, unlock_call, return_exceptions=True)
+    await _settle(hass)
+
+    assert isinstance(results[1], HomeAssistantError)
+    assert wired.commands == ["CLOSE"]
+
+
+async def test_unexpected_failure_while_sending_does_not_leave_the_entity_locking(hass, wired, monkeypatch):
+    entry = await _setup(hass)
+    entity_id = _lock_entity_id(hass)
+    coordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
+
+    async def boom(session):
+        raise RuntimeError("unexpected")
+
+    monkeypatch.setattr(coordinator.api, "lock", boom)
+
+    with pytest.raises(Exception):
+        await hass.services.async_call("lock", "lock", {"entity_id": entity_id}, blocking=True)
+    await _settle(hass)
+
+    assert hass.states.get(entity_id).state == "locked"

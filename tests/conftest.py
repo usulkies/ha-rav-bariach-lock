@@ -56,6 +56,9 @@ class FakeCloud:
         self.command_delay = 0.0
         self.status_in_flight = 0
         self.raw_status_body: str | None = None
+        self.compress_status = False
+        self.refresh_raw_jwt: str | None = None
+        self.accept_encodings: list[str | None] = []
         self.max_status_in_flight = 0
         self.refresh_body_status = "success"
         self.refresh_jwt_lifetime = 2400
@@ -94,7 +97,10 @@ class FakeCloud:
             return web.json_response({"status": "unsuccess", "message": "nope", "data": ""}, status=status)
         return web.json_response(
             {"status": self.refresh_body_status, "message": "", "data": {}},
-            headers={"authorization": f"Bearer {make_jwt(self.refresh_jwt_lifetime)}"},
+            headers={
+                "authorization": "Bearer "
+                + (self.refresh_raw_jwt or make_jwt(self.refresh_jwt_lifetime))
+            },
         )
 
     async def sync(self, request: web.Request) -> web.Response:
@@ -114,8 +120,16 @@ class FakeCloud:
         try:
             if self.status_delay:
                 await asyncio.sleep(self.status_delay)
+            self.accept_encodings.append(request.headers.get("Accept-Encoding"))
             if self.raw_status_body is not None:
                 return web.Response(text=self.raw_status_body, content_type="application/json")
+            if self.compress_status:
+                import gzip
+
+                body = gzip.compress(json.dumps({"status": "success", "data": dict(self.default_status)}).encode())
+                return web.Response(
+                    body=body, content_type="application/json", headers={"Content-Encoding": "gzip"}
+                )
             scripted = self.status_responses.pop(0) if self.status_responses else (
                 200,
                 {"status": "success", "message": "", "data": dict(self.default_status)},

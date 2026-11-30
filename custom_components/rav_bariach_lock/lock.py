@@ -24,7 +24,7 @@ _LOGGER = logging.getLogger(__name__)
 
 # Home Assistant hands the caller's context to the entity immediately before
 # running a lock service. Anything older than this was meant for another call.
-CALLER_FRESHNESS_SECONDS = 1.0
+CALLER_FRESHNESS_SECONDS = 0.25
 
 # Wrong unlock codes in a row before code entry is refused for a while.
 CODE_MAX_FAILURES = 5
@@ -64,11 +64,14 @@ class RavBariachLock(CoordinatorEntity[RavBariachCoordinator], LockEntity):
         )
         self._attr_is_locking = False
         self._attr_is_unlocking = False
-        # Two counters, on purpose. `_arrivals` numbers every request as it comes
-        # in, so an unlock can tell it was overtaken while its code was checked.
-        # `_owner` is the request that last went out to the cloud: only it may
-        # change the pending indication or run the confirmation. A refused
-        # unlock therefore never disturbs a lock that is still being confirmed.
+        # Two counters, on purpose. `_arrivals` numbers every command that will
+        # be sent: a lock as it comes in, an unlock once it has been authorised.
+        # An unlock notes the count when it arrives and is dropped if it moved
+        # while its code was being checked, so it cannot land after a later
+        # command; an unlock that is refused never moves it, so it cannot
+        # displace anyone. `_owner` is the command that last went out to the
+        # cloud: only it may change the pending indication or run the
+        # confirmation.
         self._arrivals = 0
         self._owner = 0
         self._confirm_task: asyncio.Task | None = None
@@ -125,28 +128,30 @@ class RavBariachLock(CoordinatorEntity[RavBariachCoordinator], LockEntity):
         user = await self.hass.auth.async_get_user(user_id)
         return user is not None and user.is_active and not user.system_generated
 
-    @property
-    def _code_guard(self) -> dict:
+    def _code_guard(self, caller: str) -> dict:
+        # Per caller, so one account's wrong guesses cannot lock out another's.
         # Kept outside the entity so reloading the integration does not reset it.
         guards = self.hass.data[DOMAIN].setdefault("code_guard", {})
-        return guards.setdefault(self._lock_id, {"failures": 0, "locked_until": 0.0})
+        return guards.setdefault((self._lock_id, caller), {"failures": 0, "locked_until": 0.0})
 
-    async def _check_code(self, code: str | None, verifier: str) -> bool:
+    async def _check_code(self, caller: str, code: str | None, verifier: str) -> bool:
         if not code:
             return False
-        guard = self._code_guard
-        if self.hass.loop.time() < guard["locked_until"]:
-            raise HomeAssistantError("Too many wrong unlock codes. Try again later.")
+        guard = self._code_guard(caller)
+        # The limit is read and updated under the same lock as the check, so
+        # guesses sent together cannot all slip in before the first one counts.
         async with self._code_check:
+            if self.hass.loop.time() < guard["locked_until"]:
+                raise HomeAssistantError("Too many wrong unlock codes. Try again later.")
             correct = await self.hass.async_add_executor_job(code_matches, code, verifier)
-        if correct:
-            guard["failures"] = 0
-            return True
-        guard["failures"] += 1
-        if guard["failures"] >= CODE_MAX_FAILURES:
-            guard["failures"] = 0
-            guard["locked_until"] = self.hass.loop.time() + CODE_LOCKOUT_SECONDS
-        return False
+            if correct:
+                guard["failures"] = 0
+                return True
+            guard["failures"] += 1
+            if guard["failures"] >= CODE_MAX_FAILURES:
+                guard["failures"] = 0
+                guard["locked_until"] = self.hass.loop.time() + CODE_LOCKOUT_SECONDS
+            return False
 
     async def async_lock(self, **kwargs) -> None:
         self._take_caller()
@@ -155,15 +160,15 @@ class RavBariachLock(CoordinatorEntity[RavBariachCoordinator], LockEntity):
     async def async_unlock(self, **kwargs) -> None:
         # Taken before anything is awaited, so it belongs to this call.
         caller = self._take_caller()
+        seen = self._arrivals
         caller_allowed = await self._user_may_unlock(caller)
-        # Only a caller on the list takes a turn or has a code looked at, so
-        # nobody else can displace an allowed unlock or test guesses.
-        turn = self._arrive() if caller_allowed else None
         verifier = self._code_verifier
+        # A code is only looked at for a caller on the list, so nobody else can
+        # use this call to test guesses.
         code_correct = (
             caller_allowed
             and bool(verifier)
-            and await self._check_code(kwargs.get("code"), verifier)
+            and await self._check_code(caller, kwargs.get("code"), verifier)
         )
         if not unlock_permitted(
             caller_allowed=caller_allowed,
@@ -171,13 +176,15 @@ class RavBariachLock(CoordinatorEntity[RavBariachCoordinator], LockEntity):
             code_correct=code_correct,
         ):
             raise HomeAssistantError("Unlock refused by this integration's unlock policy")
-        if turn != self._arrivals:
+        if seen != self._arrivals:
             raise HomeAssistantError("Unlock dropped: a newer command was issued meanwhile")
 
         async def still_allowed() -> bool:
-            return await self._user_may_unlock(caller)
+            # Asked again just before sending: the account, the list and the
+            # code requirement may all have changed while this waited.
+            return self._code_verifier == verifier and await self._user_may_unlock(caller)
 
-        await self._send(turn, locking=False, guard=still_allowed)
+        await self._send(self._arrive(), locking=False, guard=still_allowed)
 
     def _arrive(self) -> int:
         self._arrivals += 1
@@ -206,8 +213,9 @@ class RavBariachLock(CoordinatorEntity[RavBariachCoordinator], LockEntity):
             if isinstance(err, RavBariachAuthError):
                 raise HomeAssistantError("The cloud rejected the door command") from err
             raise HomeAssistantError(f"Door command failed ({err})") from err
-        except asyncio.CancelledError:
-            # The request may already have reached the door.
+        except BaseException:
+            # Cancelled, or failed in a way nobody planned for: the request may
+            # already have reached the door, so read it back either way.
             self._start_confirmation(turn, locking)
             raise
         self._start_confirmation(turn, locking)

@@ -36,12 +36,12 @@ and why this integration can too.
 |---|---|---|---|
 | Older LockApp locks | Not listed | Yes | Yes |
 | Sign-in | OAuth page, security code | Email + password | Email + password |
-| Sign-in, as of November 2026 | Works | Fails: the cloud rejects its empty registration token | Works |
+| Sign-in, checked 30 Nov 2026 | Works | Fails: the cloud rejects its empty registration token | Works |
 | Account password | Not stored | Stored in Home Assistant | Used once, never stored |
 | State updates | Push | Polling | Polling |
 | State after a command | — | Assumed, even after some failures | "Locking…" while it reads the door back, then whatever the cloud reports |
 | Who can unlock | Anyone, with the security code | Anyone, no code | Only calls made by Home Assistant users you choose; optional code |
-| Two commands at once | — | Could reach the cloud out of order | One at a time, in order; one that cannot start in time is dropped, not sent late |
+| Two commands at once | — | Could reach the cloud out of order | One at a time, in order; an unlock that a newer command overtook, or any command that cannot start in time, is dropped rather than sent late |
 | Tests | None | None | 75, half of them inside a real Home Assistant core |
 
 ## Requirements
@@ -101,8 +101,8 @@ Open the integration's **Configure** dialog:
 
   The saved code is kept as a salted hash and the settings dialog never shows
   it again. Leave the field blank to keep it; tick "Remove the saved unlock
-  code" to drop it. After five wrong codes in a row, code entry is refused for
-  five minutes.
+  code" to drop it. After five wrong codes in a row from one user, code entry
+  is refused for that user for five minutes.
 
   A code you type into an action is ordinary action data to Home Assistant: it
   stays in any script you save it in, and appears in traces and in Home
@@ -128,8 +128,9 @@ the lock entity: Home Assistant would then add it to every call.
 - **What it does not protect against.** Anyone with administrator access to
   your Home Assistant can change who may unlock. Secure Home Assistant itself.
 - **Truthfulness over convenience.** After a command the entity shows
-  "locking"/"unlocking" while it reads the door back, for up to about 25
-  seconds. It then shows whatever the cloud last reported, which is the old
+  "locking"/"unlocking" while it reads the door back: usually well under half
+  a minute, longer if the cloud is slow to answer. It then shows whatever the
+  cloud last reported, which is the old
   position if the door never moved, and "unavailable" if the readings failed.
   A command that Home Assistant accepted is not proof that the door moved:
   check the state. State is polled, so a manual turn of the key shows up at the
