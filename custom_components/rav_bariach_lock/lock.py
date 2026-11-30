@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 
 from homeassistant.components.lock import LockEntity
 from homeassistant.config_entries import ConfigEntry
@@ -22,6 +23,7 @@ from .const import (
     CONF_UNLOCK_USERS,
     DOMAIN,
     CODE_PROMPT_PATTERN,
+    UNLOCK_CODE_PATTERN,
 )
 from .unlock_code import code_matches
 from .unlock_policy import unlock_permitted
@@ -159,7 +161,11 @@ class RavBariachLock(CoordinatorEntity[RavBariachCoordinator], LockEntity):
         async with self._code_check:
             if self.hass.loop.time() < guard["locked_until"]:
                 raise HomeAssistantError("Too many wrong unlock codes. Try again later.")
-            correct = await self.hass.async_add_executor_job(code_matches, code, verifier)
+            # The prompt pattern accepts anything, so the shape is checked here;
+            # a malformed code is a wrong guess and is never hashed.
+            correct = bool(re.fullmatch(UNLOCK_CODE_PATTERN, code)) and (
+                await self.hass.async_add_executor_job(code_matches, code, verifier)
+            )
             if correct:
                 guard["failures"] = 0
                 return True

@@ -891,3 +891,22 @@ async def test_lock_is_sent_even_when_the_entity_has_an_unusable_default_code(ha
     await _settle(hass)
 
     assert wired.commands == ["CLOSE"]
+
+
+async def test_an_absurdly_long_code_is_refused_without_being_hashed(hass, wired, monkeypatch):
+    from custom_components.rav_bariach_lock import lock as lock_module
+
+    owner, entity_id = await _coded_lock(hass)
+    hashed: list[str] = []
+
+    def counting_match(code, verifier):
+        hashed.append(code)
+        return False
+
+    monkeypatch.setattr(lock_module, "code_matches", counting_match)
+
+    with pytest.raises(HomeAssistantError):
+        await _unlock(hass, entity_id, owner, code="1" * 5000)
+
+    assert hashed == []
+    assert wired.commands == []
