@@ -13,7 +13,13 @@ import time
 from email.utils import parsedate_to_datetime
 from typing import Any, Awaitable, Callable
 
-from aiohttp import ClientConnectorError, ClientError, ClientSession, ClientTimeout
+from aiohttp import (
+    ClientConnectorError,
+    ClientError,
+    ClientSession,
+    ClientSSLError,
+    ClientTimeout,
+)
 
 from .const import (
     API_BASE_URL,
@@ -104,8 +110,12 @@ def _retry_after(headers: Any) -> float:
 
 def _os_reason(err: ClientConnectorError) -> str:
     """The operating system's reason for a failed connection; never anything from the cloud."""
-    reason = getattr(err.os_error, "strerror", None)
-    return reason if isinstance(reason, str) and reason else type(err.os_error).__name__
+    try:
+        os_error = err.os_error
+    except AttributeError:  # some aiohttp releases leave it unset on a few subclasses
+        return "no further detail"
+    reason = getattr(os_error, "strerror", None)
+    return reason if isinstance(reason, str) and reason else type(os_error).__name__
 
 
 def _device_info(device_id: str) -> dict:
@@ -160,7 +170,7 @@ class RavBariachAPI:
         self._user_token = user_token
         self._lock_id = lock_id
         self._base_url = base_url
-        self._timeout = ClientTimeout(total=request_timeout)
+        self._request_timeout = request_timeout
         self._command_admission_timeout = command_admission_timeout
         self._ipv4_session = ipv4_session
         self._jwt: str | None = None
@@ -180,10 +190,24 @@ class RavBariachAPI:
         endpoint: str,
         payload: dict,
         operation: str,
+        *,
+        before_send: Callable[[], Awaitable[None]] | None = None,
         **options: Any,
     ) -> tuple[Any, dict]:
+        """One request, with a single deadline covering every attempt.
+
+        `before_send` runs immediately before each attempt and may raise to
+        stop it, so a command is never sent on a permission that was only
+        checked before an earlier, failed attempt.
+        """
+        deadline = asyncio.get_running_loop().time() + self._request_timeout
         try:
-            return await self._exchange(session, endpoint, payload, operation, **options)
+            if before_send is not None:
+                await before_send()
+            return await self._exchange(session, endpoint, payload, operation, deadline, **options)
+        except ClientSSLError as err:
+            # A TLS failure is not an address-family problem; do not try again.
+            raise RavBariachConnectionError(f"{operation}: secure connection failed") from err
         except ClientConnectorError as first:
             # No connection was made, so nothing was sent and trying again
             # cannot repeat a command. The cloud publishes IPv6 addresses, and
@@ -193,12 +217,16 @@ class RavBariachAPI:
                 raise RavBariachConnectionError(
                     f"{operation}: could not connect ({_os_reason(first)})"
                 ) from first
-            try:
-                return await self._exchange(fallback, endpoint, payload, operation, **options)
-            except ClientConnectorError as second:
-                raise RavBariachConnectionError(
-                    f"{operation}: could not connect ({_os_reason(second)})"
-                ) from second
+        if before_send is not None:
+            await before_send()
+        try:
+            return await self._exchange(fallback, endpoint, payload, operation, deadline, **options)
+        except ClientSSLError as err:
+            raise RavBariachConnectionError(f"{operation}: secure connection failed") from err
+        except ClientConnectorError as second:
+            raise RavBariachConnectionError(
+                f"{operation}: could not connect ({_os_reason(second)})"
+            ) from second
 
     async def _exchange(
         self,
@@ -206,6 +234,7 @@ class RavBariachAPI:
         endpoint: str,
         payload: dict,
         operation: str,
+        deadline: float,
         *,
         jwt: str | None = None,
         rejection_statuses: tuple[int, ...] = (401, 403),
@@ -213,6 +242,9 @@ class RavBariachAPI:
     ) -> tuple[Any, dict]:
         if time.monotonic() < self._rate_limited_until:
             raise RavBariachConnectionError(f"{operation}: waiting out the cloud's rate limit")
+        remaining = deadline - asyncio.get_running_loop().time()
+        if remaining <= 0:
+            raise RavBariachConnectionError(f"{operation}: out of time")
         headers = dict(HEADERS_BASE)
         if jwt:
             headers["authorization"] = f"Bearer {jwt}"
@@ -224,7 +256,7 @@ class RavBariachAPI:
                 headers=headers,
                 allow_redirects=False,
                 auto_decompress=False,
-                timeout=self._timeout,
+                timeout=ClientTimeout(total=remaining),
             ) as resp:
                 if resp.status in rejection_statuses:
                     raise RavBariachAuthError(f"{operation}: rejected by the cloud")
@@ -363,8 +395,11 @@ class RavBariachAPI:
             ) from err
         try:
             jwt = await self._session_jwt(session)
-            if guard is not None and not await guard():
-                raise RavBariachError("lock command: no longer permitted")
+
+            async def check_guard() -> None:
+                if guard is not None and not await guard():
+                    raise RavBariachError("lock command: no longer permitted")
+
             try:
                 _, body = await self._post(
                     session,
@@ -372,6 +407,7 @@ class RavBariachAPI:
                     {"userToken": self._user_token, "idSmartLock": self._lock_id, "operation": operation},
                     "lock command",
                     jwt=jwt,
+                    before_send=check_guard,
                 )
             except RavBariachAuthError:
                 # A door command is never replayed; the next call gets a fresh session.

@@ -6,6 +6,8 @@ import asyncio
 import pytest
 from aiohttp import web
 
+from conftest import make_jwt as conftest_jwt
+
 
 def _client(api_module, cloud, **kwargs):
     kwargs.setdefault("device_id", "device-1")
@@ -355,3 +357,65 @@ async def test_connection_failure_names_the_reason_when_there_is_no_fallback(api
             await api.get_status(unreachable)
 
     assert "could not connect (Connect call failed" in str(raised.value)
+
+
+async def test_unlock_is_checked_again_before_the_ipv4_attempt(api_module, cloud):
+    answers = [True, False]
+
+    async def allowed_only_the_first_time() -> bool:
+        return answers.pop(0)
+
+    async with _session(closed_port=True) as unreachable, _session() as ipv4:
+        api = api_module.RavBariachAPI(
+            device_id="device-1",
+            user_token="user-token-1",
+            lock_id=7,
+            base_url=_named(cloud),
+            ipv4_session=lambda: ipv4,
+        )
+        await api.get_status(unreachable)  # sign in first, so only the command is under test
+
+        with pytest.raises(api_module.RavBariachError):
+            await api.unlock(unreachable, guard=allowed_only_the_first_time)
+
+    assert cloud.commands == []
+
+
+async def test_both_attempts_share_one_deadline(api_module, cloud):
+    import aiohttp
+
+    class SlowThenClosed(_FixedResolver):
+        async def resolve(self, host, port=0, family=0):
+            await asyncio.sleep(0.3)
+            return await super().resolve(host, port, family)
+
+    cloud.status_delay = 0.3
+    slow_unreachable = aiohttp.ClientSession(
+        connector=aiohttp.TCPConnector(
+            resolver=SlowThenClosed("127.0.0.1", port=1), use_dns_cache=False
+        )
+    )
+    async with slow_unreachable, _session() as ipv4:
+        api = api_module.RavBariachAPI(
+            device_id="device-1",
+            user_token="user-token-1",
+            lock_id=7,
+            base_url=_named(cloud),
+            ipv4_session=lambda: ipv4,
+            request_timeout=0.45,
+        )
+        api._jwt = conftest_jwt()
+
+        with pytest.raises(api_module.RavBariachConnectionError):
+            await api.get_status(slow_unreachable)
+
+
+def test_connection_error_without_an_os_reason_still_gets_a_fixed_text(api_module):
+    from aiohttp import ClientConnectorError
+
+    class NoReason(ClientConnectorError):
+        @property
+        def os_error(self):
+            raise AttributeError("not set on this aiohttp version")
+
+    assert api_module._os_reason(NoReason.__new__(NoReason)) == "no further detail"
