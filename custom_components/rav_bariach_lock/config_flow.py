@@ -183,6 +183,19 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         return OptionsFlowHandler()
 
 
+def _label(user) -> str:
+    """Display name plus login name, so two people with similar names can be told apart."""
+    name = user.name or user.id
+    logins = [
+        credential.data.get("username")
+        for credential in user.credentials
+        if isinstance(credential.data.get("username"), str)
+    ]
+    if logins and logins[0] and logins[0] != name:
+        return f"{name} ({logins[0]})"
+    return name
+
+
 class OptionsFlowHandler(config_entries.OptionsFlow):
     """Polling settings and the code Home Assistant must be given before unlocking."""
 
@@ -193,7 +206,7 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
         current = self.config_entry.options
         # Only people can be put on the unlock list: no system accounts.
         people = {
-            user.id: user.name or user.id
+            user.id: _label(user)
             for user in await self.hass.auth.async_get_users()
             if user.is_active and not user.system_generated
         }

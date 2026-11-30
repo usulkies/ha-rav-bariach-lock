@@ -812,3 +812,49 @@ async def test_lock_requested_during_the_final_account_lookup_still_cancels_the_
     await _settle(hass)
 
     assert wired.commands == []
+
+
+async def test_lock_card_is_told_to_ask_for_a_code_only_to_unlock_a_coded_lock(hass, wired):
+    from custom_components.rav_bariach_lock.unlock_code import make_verifier
+
+    owner = await _owner(hass)
+    await _setup(
+        hass, options={"unlock_users": [owner.id], "unlock_code_verifier": make_verifier("4812")}
+    )
+    entity_id = _lock_entity_id(hass)
+    assert hass.states.get(entity_id).state == "locked"
+    assert hass.states.get(entity_id).attributes.get("code_format")
+
+    entry = hass.config_entries.async_entries(DOMAIN)[0]
+    coordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
+    wired.default_status = {"status": 0, "batteryLevel": 80, "isAvailable": 1}
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert hass.states.get(entity_id).state == "unlocked"
+    assert hass.states.get(entity_id).attributes.get("code_format") is None
+
+
+async def test_no_code_prompt_when_no_unlock_code_is_set(hass, wired):
+    owner = await _owner(hass)
+    await _setup(hass, options={"unlock_users": [owner.id]})
+
+    assert hass.states.get(_lock_entity_id(hass)).attributes.get("code_format") is None
+
+
+async def test_unlock_list_shows_the_login_name_next_to_the_display_name(hass, wired):
+    owner = await _owner(hass, "Dana Levi")
+    from homeassistant.auth.models import Credentials
+
+    await hass.auth.async_link_user(
+        owner,
+        Credentials(auth_provider_type="homeassistant", auth_provider_id=None, data={"username": "dana"}),
+    )
+    entry = await _setup(hass)
+
+    form, _ = await _save_options(hass, entry)
+
+    selector = next(
+        value for key, value in form["data_schema"].schema.items() if str(key) == "unlock_users"
+    )
+    assert [option["label"] for option in selector.config["options"]] == ["Dana Levi (dana)"]

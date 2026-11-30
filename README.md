@@ -104,15 +104,17 @@ restricted.**
 
 Open the integration's **Configure** dialog:
 
-- **Who may unlock** — the Home Assistant users allowed to unlock. Nobody is
+- **Who may unlock** — the Home Assistant users allowed to unlock. These are
+  the people who can log in to your Home Assistant (Settings → People), not
+  LockApp accounts; someone without a Home Assistant login cannot be listed. Nobody is
   allowed until you choose someone. Each unlock must come from a call made by
   one of them. An automation that fires on its own has no user behind it and is
   refused, even when something an allowed user did triggered it. A user who is
   later disabled or deleted stops being allowed, and permission is checked
   again just before the unlock is sent.
-- **Unlock code** (optional) — 4–8 digits an allowed user must also supply. The
-  lock card does not prompt for it, because Home Assistant would then demand a
-  code for locking too. Pass it in the action instead:
+- **Unlock code** (optional) — 4–8 digits an allowed user must also supply.
+  While a code is set and the door is locked, the lock card asks for it when
+  you press Unlock. In an action, pass it as `code`:
 
   ```yaml
   action: lock.unlock
@@ -121,6 +123,8 @@ Open the integration's **Configure** dialog:
   data:
     code: "4812"
   ```
+
+  Locking never needs the code, from the card or from an action.
 
   The saved code is kept as a salted hash and the settings dialog never shows
   it again. Leave the field blank to keep it; tick "Remove the saved unlock

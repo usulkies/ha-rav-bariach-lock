@@ -31,6 +31,7 @@ CONF_UNLOCK_CODE_VERIFIER = "unlock_code_verifier"  # salted hash kept in option
 CONF_CLEAR_UNLOCK_CODE = "clear_unlock_code"
 CONF_UNLOCK_USERS = "unlock_users"                  # Home Assistant user ids allowed to unlock
 UNLOCK_CODE_PATTERN = r"^\d{4,8}$"
+UNLOCK_CODE_OR_NONE_PATTERN = r"^(\d{4,8})?$"
 
 # Polling defaults
 POLL_INTERVAL_DEFAULT = 5      # minutes
