@@ -488,8 +488,20 @@ async def test_a_command_with_no_reply_is_reported_as_possibly_delivered(api_mod
     assert cloud.commands == ["CLOSE"]
 
 
-@pytest.mark.parametrize("reply", [(500, None), (502, None)])
-async def test_a_server_error_after_a_command_is_reported_as_possibly_delivered(
+@pytest.mark.parametrize(
+    "reply",
+    [
+        (500, None),
+        (502, None),
+        (200, {}),
+        (200, {"state": "success"}),
+        (200, {"status": "ok", "message": "", "data": ""}),
+        (202, {"status": "success", "message": "", "data": ""}),
+        (204, None),
+        (302, None),
+    ],
+)
+async def test_a_reply_that_neither_accepts_nor_refuses_is_reported_as_possibly_delivered(
     api_module, cloud, session, reply
 ):
     cloud.command_responses = [reply]
@@ -500,7 +512,13 @@ async def test_a_server_error_after_a_command_is_reported_as_possibly_delivered(
 
 @pytest.mark.parametrize(
     "reply",
-    [(400, None), (403, None), (429, None), (200, {"status": "unsuccess", "message": "", "data": ""})],
+    [
+        (400, None),
+        (403, None),
+        (404, None),
+        (429, None),
+        (200, {"status": "unsuccess", "message": "", "data": ""}),
+    ],
 )
 async def test_a_command_the_cloud_turned_down_is_not_reported_as_possibly_delivered(
     api_module, cloud, session, reply
@@ -545,3 +563,24 @@ async def test_a_command_cancelled_while_it_is_out_is_reported_as_possibly_deliv
         await call
 
     assert seen == ["unsure"]
+
+
+async def test_a_command_cancelled_before_it_is_sent_is_not_reported_as_possibly_delivered(
+    api_module, cloud, session
+):
+    api = _client(api_module, cloud)
+    seen = []
+
+    async def slow_guard() -> bool:
+        await asyncio.sleep(0.5)
+        return True
+
+    call = asyncio.create_task(api.unlock(session, slow_guard, unsure=lambda: seen.append("unsure")))
+    await asyncio.sleep(0.1)
+
+    call.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await call
+
+    assert seen == []
+    assert cloud.commands == []

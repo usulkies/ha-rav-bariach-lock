@@ -10,8 +10,11 @@ pytest.importorskip("pytest_homeassistant_custom_component")
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
 from test_ha import (  # noqa: F401  (the fixtures are used by name)
     DOMAIN,
+    ENTRY_DATA,
     _home_assistant,
     _lock_entity_id,
     _owner,
@@ -403,3 +406,57 @@ async def test_a_failed_confirmation_does_not_leave_the_entity_locking(hass, wir
 
 class RavBariachErrorStandIn(Exception):
     """Something the confirmation did not expect."""
+
+
+async def test_an_offline_stale_reply_in_between_does_not_swallow_a_door_event(hass, wired):
+    entry, _, _ = await _setup_with_owner(hass, wired, STALE_LOCKED)
+    coordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
+
+    wired.default_status = {**STALE_LOCKED, "lastInfoDatetime": 900, "isAvailable": 0}
+    await coordinator.async_refresh()
+    wired.default_status = {**STALE_UNLOCKED, "lastInfoDatetime": 2000}
+    await coordinator.async_refresh()
+
+    assert coordinator.last_action["locked"] is False
+
+
+async def test_lock_info_that_became_disputed_is_not_a_baseline_for_a_door_event(hass, wired):
+    entry, _, _ = await _setup_with_owner(hass, wired, STALE_LOCKED)
+    coordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
+
+    wired.default_status = dict(STALE_UNLOCKED)
+    await coordinator.async_refresh()
+    wired.default_status = {**STALE_UNLOCKED, "lastInfoDatetime": 2000}
+    await coordinator.async_refresh()
+
+    assert coordinator.last_action is None
+
+
+async def test_a_damaged_storage_file_does_not_stop_the_lock_from_loading(hass, wired, hass_storage):
+    entry = MockConfigEntry(domain=DOMAIN, data=dict(ENTRY_DATA), unique_id="rav_bariach_7")
+    hass_storage[f"{DOMAIN}.{entry.entry_id}"] = {
+        "version": 1,
+        "minor_version": 1,
+        "key": f"{DOMAIN}.{entry.entry_id}",
+        "data": {"high": 100, "high_locked": True, "command": {}},
+    }
+    wired.default_status = dict(STALE_LOCKED)
+    entry.add_to_hass(hass)
+
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert hass.states.get(_lock_entity_id(hass)).state == "locked"
+
+
+async def test_newer_info_read_while_the_hub_is_offline_is_announced_once_it_is_read_online(hass, wired):
+    entry, _, _ = await _setup_with_owner(hass, wired, STALE_LOCKED)
+    coordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
+
+    wired.default_status = {**STALE_UNLOCKED, "lastInfoDatetime": 2000, "isAvailable": 0}
+    await coordinator.async_refresh()
+    assert coordinator.last_action is None
+
+    wired.default_status = {**STALE_UNLOCKED, "lastInfoDatetime": 2000}
+    await coordinator.async_refresh()
+    assert coordinator.last_action["locked"] is False

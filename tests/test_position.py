@@ -160,6 +160,9 @@ def test_a_stored_memory_comes_back_as_it_was_saved(position):
         {"high": 100, "high_locked": True, "command": {"locked": "no", "mark": 100, "floor": None}},
         {"high": 100, "high_locked": True, "command": {"locked": False, "mark": "1", "floor": None}},
         {"high": 100, "high_locked": True, "command": {"locked": False, "mark": 100, "floor": "x"}},
+        {"high": 100, "high_locked": True, "command": {}},
+        {"high": 100, "high_locked": True, "command": {"mark": 100, "floor": None}},
+        {"high": 100, "high_locked": True, "command": {"locked": False}},
     ],
 )
 def test_anything_unusable_found_in_storage_starts_from_nothing(position, stored):

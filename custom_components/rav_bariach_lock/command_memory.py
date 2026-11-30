@@ -37,11 +37,10 @@ class CommandMemory:
 
     async def async_load(self) -> None:
         try:
-            stored = await self._store.async_load()
+            self.state = Memory.from_stored(await self._store.async_load())
         except Exception:  # noqa: BLE001 - an unreadable file must not stop the lock from loading
             _LOGGER.warning("Rav-Bariach: the saved door state could not be read; starting without it")
             return
-        self.state = Memory.from_stored(stored)
         self._saved = self.state
 
     def update(self, state: Memory) -> None:

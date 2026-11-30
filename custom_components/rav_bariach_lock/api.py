@@ -281,10 +281,11 @@ class RavBariachAPI:
                         self._rate_limited_until, time.monotonic() + _retry_after(resp.headers)
                     )
                     raise RavBariachConnectionError(f"{operation}: rate limited by the cloud")
-                if resp.status >= 500:
-                    raise RavBariachUncertainError(f"{operation}: HTTP {resp.status}")
-                if resp.status != 200:
+                if 400 <= resp.status < 500:
                     raise RavBariachConnectionError(f"{operation}: HTTP {resp.status}")
+                if resp.status != 200:
+                    # Not a refusal and not the answer this client knows.
+                    raise RavBariachUncertainError(f"{operation}: HTTP {resp.status}")
                 # From here the cloud has answered 200, so it acted on the request.
                 if resp.headers.get("Content-Encoding", "identity").lower() != "identity":
                     raise RavBariachUncertainError(f"{operation}: compressed reply refused")
@@ -439,10 +440,13 @@ class RavBariachAPI:
             if self._closed:
                 raise RavBariachConnectionError("lock command: this client has been closed")
             jwt = await self._session_jwt(session)
+            may_have_left = False
 
             async def check_guard() -> None:
+                nonlocal may_have_left
                 if guard is not None and not await guard():
                     raise RavBariachError("lock command: no longer permitted")
+                may_have_left = True
 
             try:
                 _, body = await self._post(
@@ -453,17 +457,21 @@ class RavBariachAPI:
                     jwt=jwt,
                     before_send=check_guard,
                 )
+                reply = body.get("status")
+                if reply == "unsuccess":
+                    raise RavBariachConnectionError("lock command: not accepted by the cloud")
+                if reply != "success":
+                    # Only the cloud's own refusal counts as one.
+                    raise RavBariachUncertainError("lock command: unrecognised reply")
             except RavBariachAuthError:
                 # A door command is never replayed; the next call gets a fresh session.
                 if self._jwt == jwt:
                     self._jwt = None
                 raise
             except (RavBariachUncertainError, asyncio.CancelledError):
-                if unsure is not None:
+                if may_have_left and unsure is not None:
                     unsure()
                 raise
-            if body.get("status") != "success":
-                raise RavBariachConnectionError("lock command: not accepted by the cloud")
             if accepted is not None:
                 accepted()
         finally:

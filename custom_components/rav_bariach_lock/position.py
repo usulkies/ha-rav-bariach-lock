@@ -72,7 +72,9 @@ class Memory:
         if raw is not None:
             if (
                 not isinstance(raw, dict)
-                or raw.get("locked") not in (True, False, None)
+                or "locked" not in raw
+                or "mark" not in raw
+                or raw["locked"] not in (True, False, None)
                 or not _is_optional_stamp(raw.get("mark"))
                 or not _is_optional_stamp(raw.get("floor"))
             ):

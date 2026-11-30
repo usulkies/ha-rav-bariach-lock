@@ -74,6 +74,8 @@ class RavBariachCoordinator(DataUpdateCoordinator):
         # installed after a newer one.
         self._read_lock = asyncio.Lock()
         self._memory = memory
+        # (stamp, locked) of the last online, undisputed lock info: what a door event is measured from.
+        self._event_baseline: tuple[int, bool] | None = None
 
     @property
     def position(self) -> tuple[bool | None, bool]:
@@ -139,21 +141,32 @@ class RavBariachCoordinator(DataUpdateCoordinator):
         # A door event is a change between two known positions, each read
         # while the hub was online, the second from newer lock info than the
         # first. Unknown, offline, first, stale or disputed readings never count.
-        old = self.data or {}
-        before = self._memory.state
         if known.high is None:
             # A cloud that does not stamp its readings: consecutive replies are all there is.
-            old_locked, new_locked = old.get("locked"), new.get("locked")
-        else:
-            # Stale readings leave the memory as it was, so they show no change here.
-            old_locked, new_locked = before.high_locked, known.high_locked
-        if old_locked is None or new_locked is None:
+            old = self.data or {}
+            if not old.get("available") or not new.get("available"):
+                return
+            self._fire_if_changed(old.get("locked"), new.get("locked"), source)
             return
-        if not old.get("available") or not new.get("available"):
+        baseline = self._event_baseline
+        if baseline is not None and baseline[0] == known.high and known.high_locked is None:
+            self._event_baseline = baseline = None
+        if (
+            not new.get("available")
+            or new.get("info_at") != known.high
+            or known.high_locked is None
+            or (baseline is not None and known.high <= baseline[0])
+        ):
             return
-        if new_locked != old_locked:
-            event_type = "NGP_LOCK_EVENT" if new_locked else "NGP_UNLOCK_EVENT"
-            self._fire_lock_changed(new_locked, event_type, source)
+        self._event_baseline = (known.high, known.high_locked)
+        if baseline is not None:
+            self._fire_if_changed(baseline[1], known.high_locked, source)
+
+    def _fire_if_changed(self, old_locked: bool | None, new_locked: bool | None, source: str) -> None:
+        if old_locked is None or new_locked is None or new_locked == old_locked:
+            return
+        event_type = "NGP_LOCK_EVENT" if new_locked else "NGP_UNLOCK_EVENT"
+        self._fire_lock_changed(new_locked, event_type, source)
 
     async def _async_update_data(self) -> dict:
         session = async_get_clientsession(self.hass)

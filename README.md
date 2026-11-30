@@ -43,7 +43,7 @@ and why this integration can too.
 | Who can unlock | Anyone, with the security code | Anyone, no code | Only calls made by Home Assistant users you choose; optional code |
 | Host without IPv6 | — | Connection can fail | Retries once over IPv4 |
 | Two commands at once | — | Could reach the cloud out of order | One at a time, in order; an unlock that a newer command overtook, or any command that cannot start in time, is dropped rather than sent late |
-| Tests | None | None | More than 150, half of them inside a real Home Assistant core |
+| Tests | None | None | More than 170, half of them inside a real Home Assistant core |
 
 ## Requirements
 
@@ -185,7 +185,8 @@ ask whether it did. For these locks:
   - The reading carries info newer than a reading taken after the command.
     It is believed, and the assumed mark goes away.
 - A command that may or may not have been delivered (no answer, a server
-  error, a cancelled call) also makes the position **unknown**. It is not
+  error, a reply the integration does not recognise, a call cancelled after
+  it was sent) also makes the position **unknown**. It is not
   sent again. Newer lock info or another command settles it.
 - The same caution applies without a command: a reading that carries older
   info than one already seen, or no stamp at all, and contradicts it is shown
